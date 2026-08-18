@@ -605,49 +605,54 @@ public class VectorStoreService {
     }
 
     private List<IndexSearchData> processFutureResults(List<IndexSearchData> indexSearchDataList, String category) {
-        VectorSearchPerformanceContext.info("扩展任务批量提交开始：任务数={}，线程池状态={}",
-                indexSearchDataList.size(), VectorSearchPerformanceContext.poolStats(executor));
-        long submitStartedNanos = VectorSearchPerformanceContext.startTimer();
-        List<VectorSearchPerformanceContext.TimedFuture<List<IndexSearchData>>> futureResultList = new ArrayList<>();
-        for (int i = 0; i < indexSearchDataList.size(); i++) {
-            IndexSearchData indexSearchData = indexSearchDataList.get(i);
-            String taskId = i + "-" + indexSearchData.getId();
-            futureResultList.add(VectorSearchPerformanceContext.submit(
-                    executor,
-                    "vector-service",
-                    "extend",
-                    taskId,
-                    () -> extendIndexSearchData(indexSearchData, category)
-            ));
+        long startedAt = VectorSearchPerformanceContext.startTimer();
+        ContextExpansionSummary summary = new ContextExpansionSummary();
+        VectorSearchPerformanceContext.info("扩展批量处理开始：输入数={}，category={}，线程池状态={}",
+                indexSearchDataList.size(), category, VectorSearchPerformanceContext.poolStats(executor));
+        long batchStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<List<IndexSearchData>> extendedResults;
+        try {
+            extendedResults = extendIndexSearchDataBatch(indexSearchDataList, category, summary);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("extension.batch", "父子节点批量扩展",
+                    VectorSearchPerformanceContext.elapsedMillis(batchStartedNanos),
+                    VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
         }
-        VectorSearchPerformanceContext.recordStage("extension.submitBatch", "扩展任务批量提交",
-                VectorSearchPerformanceContext.elapsedMillis(submitStartedNanos),
-                VectorSearchPerformanceContext.TASK_QUEUE_WARN_MS);
 
-        Set<String> seenTexts = ConcurrentHashMap.newKeySet();
         long aggregateStartedNanos = VectorSearchPerformanceContext.startTimer();
-        List<IndexSearchData> result = futureResultList.stream()
-                .map(future -> {
-                    try {
-                        return future.get();
-                    } catch (InterruptedException | ExecutionException e) {
-                        throw new RuntimeException(e);
-                    }
-                })
-                .peek(item -> log.info("Extended item json info: {}", gson.toJson(item)))
-                .filter(dataList -> !dataList.isEmpty())
-                .map(dataList -> dataList.stream()
-                        .filter(Objects::nonNull)
-                        .filter(data -> seenTexts.add(data.getText()))
-                        .collect(Collectors.toList()))
-                .filter(filteredList -> !filteredList.isEmpty())
-                .map(this::mergeIndexSearchData)
-                .collect(Collectors.toList());
-        VectorSearchPerformanceContext.recordStage("extension.aggregate", "扩展Future等待、去重与合并",
+        Set<String> seenTexts = new HashSet<>();
+        List<IndexSearchData> result = new ArrayList<>();
+
+        for (List<IndexSearchData> dataList : extendedResults) {
+            if (dataList == null || dataList.isEmpty()) {
+                continue;
+            }
+            List<IndexSearchData> filteredList = dataList.stream()
+                    .filter(data -> seenTexts.add(data.getText()))
+                    .collect(Collectors.toList());
+            if (!filteredList.isEmpty()) {
+                result.add(mergeIndexSearchData(filteredList));
+            }
+        }
+        VectorSearchPerformanceContext.recordStage("extension.aggregate", "扩展结果去重与合并",
                 VectorSearchPerformanceContext.elapsedMillis(aggregateStartedNanos),
                 VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
-        VectorSearchPerformanceContext.info("扩展任务处理完成：输入数={}，输出数={}，线程池状态={}",
-                indexSearchDataList.size(), result.size(), VectorSearchPerformanceContext.poolStats(executor));
+
+        long elapsedMs = VectorSearchPerformanceContext.elapsedMillis(startedAt);
+        String message = "Vector context expansion completed: category={}, initialHits={}, linkCacheHits={}, " +
+                "linkCacheMisses={}, parentBatchQueries={}, childBatchQueries={}, elapsedMs={}";
+        if (elapsedMs >= 1000) {
+            log.warn(message, category, indexSearchDataList.size(), summary.vectorLinkCacheHits,
+                    summary.vectorLinkCacheMisses, summary.parentBatchQueries, summary.childBatchQueries, elapsedMs);
+        } else {
+            log.debug(message, category, indexSearchDataList.size(), summary.vectorLinkCacheHits,
+                    summary.vectorLinkCacheMisses, summary.parentBatchQueries, summary.childBatchQueries, elapsedMs);
+        }
+        VectorSearchPerformanceContext.info("扩展批量处理完成：输入数={}，输出数={}，vectorLink命中={}，" +
+                        "vectorLink未命中={}，父节点批量查询={}，子节点批量查询={}，总耗时={}ms，线程池状态={}",
+                indexSearchDataList.size(), result.size(), summary.vectorLinkCacheHits,
+                summary.vectorLinkCacheMisses, summary.parentBatchQueries, summary.childBatchQueries,
+                elapsedMs, VectorSearchPerformanceContext.poolStats(executor));
         return result;
     }
 
@@ -712,35 +717,342 @@ public class VectorStoreService {
         return mergedIndexSearchData;
     }
 
-    private List<IndexSearchData> extendIndexSearchData(IndexSearchData indexSearchData, String category) {
-        long totalStartedNanos = VectorSearchPerformanceContext.startTimer();
-        long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
-        List<IndexSearchData> extendedList = vectorCache.getFromVectorLinkCache(indexSearchData.getId());
-        VectorSearchPerformanceContext.recordCache("vector-link", extendedList != null,
-                VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
-        log.info("extendIndexSearchData | id: {}, cache hit: {}", indexSearchData.getId(), extendedList != null);
-        if (extendedList == null) {
-            long extendStartedNanos = VectorSearchPerformanceContext.startTimer();
-            try {
-                extendedList = extendText(indexSearchData, category);
-            } finally {
-                VectorSearchPerformanceContext.recordStage("extension.extendText", "单条结果父子扩展",
-                        VectorSearchPerformanceContext.elapsedMillis(extendStartedNanos),
-                        VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
+    private List<List<IndexSearchData>> extendIndexSearchDataBatch(List<IndexSearchData> indexSearchDataList,
+                                                                     String category,
+                                                                     ContextExpansionSummary summary) {
+        List<List<IndexSearchData>> results = new ArrayList<>(Collections.nCopies(indexSearchDataList.size(), null));
+        List<ContextExpansion> pendingExpansions = new ArrayList<>();
+
+        for (int index = 0; index < indexSearchDataList.size(); index++) {
+            IndexSearchData data = indexSearchDataList.get(index);
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
+            List<IndexSearchData> cached = vectorCache.getFromVectorLinkCache(data.getId());
+            VectorSearchPerformanceContext.recordCache("vector-link", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
+            if (cached != null) {
+                summary.vectorLinkCacheHits++;
+                results.set(index, cached);
+                continue;
             }
+            summary.vectorLinkCacheMisses++;
+            pendingExpansions.add(new ContextExpansion(index, data));
+        }
+
+        if (pendingExpansions.isEmpty()) {
+            return results;
+        }
+
+        int parentDepth = vectorStore.getConfig().getParentDepth();
+        int childDepth = vectorStore.getConfig().getChildDepth();
+        resolveLlmOrigins(pendingExpansions, category, summary);
+        expandParentNodes(pendingExpansions, parentDepth, category, summary);
+        expandChildNodes(pendingExpansions, parentDepth, childDepth, category, summary);
+
+        for (ContextExpansion expansion : pendingExpansions) {
+            List<IndexSearchData> extended = materializeContext(expansion);
             long cachePutStartedNanos = VectorSearchPerformanceContext.startTimer();
-            vectorCache.putToVectorLinkCache(indexSearchData.getId(), extendedList);
+            vectorCache.putToVectorLinkCache(expansion.requestedData.getId(), extended);
             VectorSearchPerformanceContext.recordStage("cache.vectorLink.put", "vector-link缓存写入",
                     VectorSearchPerformanceContext.elapsedMillis(cachePutStartedNanos),
                     VectorSearchPerformanceContext.HTTP_WARN_MS);
+            results.set(expansion.resultIndex, extended);
         }
-        // 将距离赋值给所有扩展的数据
-        extendedList.get(0).setDistance(indexSearchData.getDistance());
-        log.info("extendIndexSearchData | id: {}, extended size: {}", indexSearchData.getId(), extendedList.size());
-        VectorSearchPerformanceContext.recordStage("extension.item.total", "单条结果扩展处理",
-                VectorSearchPerformanceContext.elapsedMillis(totalStartedNanos),
-                VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
-        return extendedList;
+        return results;
+    }
+
+    private void resolveLlmOrigins(List<ContextExpansion> expansions, String category,
+                                   ContextExpansionSummary summary) {
+        Set<String> originIds = expansions.stream()
+                .filter(expansion -> FILE_CHUNK_SOURCE_LLM.equals(expansion.requestedData.getSource()))
+                .map(expansion -> expansion.requestedData.getParentId())
+                .filter(this::hasText)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, IndexSearchData> origins = resolveParentElements(originIds, category, summary);
+
+        for (ContextExpansion expansion : expansions) {
+            if (!FILE_CHUNK_SOURCE_LLM.equals(expansion.requestedData.getSource())) {
+                continue;
+            }
+            IndexSearchData origin = origins.get(expansion.requestedData.getParentId());
+            if (origin == null) {
+                log.warn("Unable to resolve source document for llm vector result: id={}, parentId={}, category={}",
+                        expansion.requestedData.getId(), expansion.requestedData.getParentId(), category);
+                expansion.nextParentId = null;
+                continue;
+            }
+            expansion.originalData = origin;
+            expansion.nextParentId = origin.getParentId();
+        }
+    }
+
+    private void expandParentNodes(List<ContextExpansion> expansions, int parentDepth, String category,
+                                   ContextExpansionSummary summary) {
+        while (true) {
+            Set<String> parentIds = expansions.stream()
+                    .filter(expansion -> expansion.parentCount < parentDepth && hasText(expansion.nextParentId))
+                    .map(expansion -> expansion.nextParentId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (parentIds.isEmpty()) {
+                return;
+            }
+
+            Map<String, IndexSearchData> parents = resolveParentElements(parentIds, category, summary);
+            boolean advanced = false;
+            for (ContextExpansion expansion : expansions) {
+                if (expansion.parentCount >= parentDepth || !hasText(expansion.nextParentId)) {
+                    continue;
+                }
+                IndexSearchData parent = parents.get(expansion.nextParentId);
+                if (parent == null) {
+                    expansion.nextParentId = null;
+                    continue;
+                }
+                if (isRawData(parent)) {
+                    expansion.parentNodes.add(0, parent);
+                    expansion.parentCount++;
+                }
+                expansion.nextParentId = parent.getParentId();
+                advanced = true;
+            }
+            if (!advanced) {
+                return;
+            }
+        }
+    }
+
+    private void expandChildNodes(List<ContextExpansion> expansions, int parentDepth, int childDepth,
+                                  String category, ContextExpansionSummary summary) {
+        for (ContextExpansion expansion : expansions) {
+            expansion.targetChildDepth = childDepth + Math.max(0, parentDepth - expansion.parentCount);
+            expansion.nextChildParentId = expansion.originalData.getId();
+        }
+
+        while (true) {
+            Set<String> parentIds = expansions.stream()
+                    .filter(expansion -> expansion.childCount < expansion.targetChildDepth &&
+                            hasText(expansion.nextChildParentId))
+                    .map(expansion -> expansion.nextChildParentId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (parentIds.isEmpty()) {
+                return;
+            }
+
+            Map<String, List<IndexSearchData>> childrenByParent = resolveChildElements(parentIds, category, summary);
+            boolean advanced = false;
+            for (ContextExpansion expansion : expansions) {
+                if (expansion.childCount >= expansion.targetChildDepth || !hasText(expansion.nextChildParentId)) {
+                    continue;
+                }
+                IndexSearchData child = selectFirstChild(childrenByParent.get(expansion.nextChildParentId));
+                if (child == null) {
+                    expansion.nextChildParentId = null;
+                    continue;
+                }
+                if (isRawData(child)) {
+                    expansion.childNodes.add(child);
+                    expansion.childCount++;
+                }
+                expansion.nextChildParentId = child.getId();
+                advanced = true;
+            }
+            if (!advanced) {
+                return;
+            }
+        }
+    }
+
+    private Map<String, IndexSearchData> resolveParentElements(Collection<String> ids, String category,
+                                                                 ContextExpansionSummary summary) {
+        Map<String, IndexSearchData> result = new HashMap<>();
+        List<String> cacheMisses = new ArrayList<>();
+        for (String id : ids) {
+            if (!hasText(id)) {
+                continue;
+            }
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
+            IndexSearchData cached = vectorCache.getFromParentElementCache(id);
+            VectorSearchPerformanceContext.recordCache("parent", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
+            if (cached == null) {
+                cacheMisses.add(id);
+            } else {
+                result.put(id, cached);
+            }
+        }
+        if (cacheMisses.isEmpty()) {
+            return result;
+        }
+
+        summary.parentBatchQueries++;
+        long fetchStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = fetch(cacheMisses, category);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("parent.fetch", "父节点Chroma批量查询",
+                    VectorSearchPerformanceContext.elapsedMillis(fetchStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
+        if (indexRecords == null) {
+            return result;
+        }
+        for (IndexRecord indexRecord : indexRecords) {
+            IndexSearchData data = toIndexSearchData(indexRecord);
+            if (data != null) {
+                result.put(data.getId(), data);
+                vectorCache.putToParentElementCache(data.getId(), data);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, List<IndexSearchData>> resolveChildElements(Collection<String> parentIds, String category,
+                                                                      ContextExpansionSummary summary) {
+        Map<String, List<IndexSearchData>> result = new HashMap<>();
+        List<String> cacheMisses = new ArrayList<>();
+        for (String parentId : parentIds) {
+            if (!hasText(parentId)) {
+                continue;
+            }
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
+            List<IndexSearchData> cached = vectorCache.getFromChildElementCache(parentId);
+            VectorSearchPerformanceContext.recordCache("child", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
+            if (cached == null) {
+                cacheMisses.add(parentId);
+            } else {
+                result.put(parentId, cached);
+            }
+        }
+        if (cacheMisses.isEmpty()) {
+            return result;
+        }
+
+        summary.childBatchQueries++;
+        Map<String, Object> conditions = new HashMap<>();
+        Map<String, Object> parentIdIn = new HashMap<>();
+        parentIdIn.put("$in", cacheMisses);
+        conditions.put("parent_id", parentIdIn);
+        Map<String, Object> sourceIn = new HashMap<>();
+        sourceIn.put("$in", DEFAULT_SOURCES);
+        conditions.put("source", sourceIn);
+        GetEmbedding getEmbedding = GetEmbedding.builder()
+                .category(category)
+                .where(buildAndQueryCondition(conditions))
+                .build();
+        long getStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = get(getEmbedding);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("child.get", "子节点Chroma批量查询",
+                    VectorSearchPerformanceContext.elapsedMillis(getStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
+        Map<String, List<IndexSearchData>> loaded = new HashMap<>();
+        if (indexRecords != null) {
+            for (IndexRecord indexRecord : indexRecords) {
+                IndexSearchData data = toIndexSearchData(indexRecord);
+                if (data != null && hasText(data.getParentId())) {
+                    loaded.computeIfAbsent(data.getParentId(), key -> new ArrayList<>()).add(data);
+                }
+            }
+        }
+        for (String parentId : cacheMisses) {
+            List<IndexSearchData> children = loaded.getOrDefault(parentId, Collections.emptyList());
+            List<IndexSearchData> sortedChildren = new ArrayList<>(children);
+            sortedChildren.sort(this::compareChildOrder);
+            result.put(parentId, sortedChildren);
+            vectorCache.putToChildElementCache(parentId, sortedChildren);
+        }
+        return result;
+    }
+
+    private List<IndexSearchData> materializeContext(ContextExpansion expansion) {
+        List<IndexSearchData> sourceNodes = new ArrayList<>();
+        sourceNodes.addAll(expansion.parentNodes);
+        sourceNodes.add(expansion.originalData);
+        sourceNodes.addAll(expansion.childNodes);
+
+        List<IndexSearchData> result = new ArrayList<>(sourceNodes.size());
+        for (IndexSearchData sourceNode : sourceNodes) {
+            IndexSearchData output = new IndexSearchData();
+            BeanUtil.copyProperties(expansion.requestedData, output);
+            output.setText(sourceNode.getText());
+            result.add(output);
+        }
+        return result;
+    }
+
+    private IndexSearchData selectFirstChild(List<IndexSearchData> children) {
+        return children == null || children.isEmpty() ? null : children.get(0);
+    }
+
+    private int compareChildOrder(IndexSearchData left, IndexSearchData right) {
+        int fileIdComparison = compareNullableStrings(left.getFileId(), right.getFileId());
+        if (fileIdComparison != 0) {
+            return fileIdComparison;
+        }
+        int sequenceComparison = Long.compare(left.getSeq() == null ? 0L : left.getSeq(),
+                right.getSeq() == null ? 0L : right.getSeq());
+        if (sequenceComparison != 0) {
+            return sequenceComparison;
+        }
+        return compareNullableStrings(left.getId(), right.getId());
+    }
+
+    private int compareNullableStrings(String left, String right) {
+        if (left == null && right == null) {
+            return 0;
+        }
+        if (left == null) {
+            return -1;
+        }
+        if (right == null) {
+            return 1;
+        }
+        return left.compareTo(right);
+    }
+
+    private boolean hasText(String value) {
+        return !StrUtil.isBlank(value);
+    }
+
+    public void preloadParentAndChildCaches(Collection<String> parentIds, Collection<String> childParentIds,
+                                            String category) {
+        ContextExpansionSummary summary = new ContextExpansionSummary();
+        resolveParentElements(parentIds, category, summary);
+        resolveChildElements(childParentIds, category, summary);
+        log.debug("Vector cache preload batch completed: category={}, parentIds={}, childParentIds={}, " +
+                        "parentBatchQueries={}, childBatchQueries={}",
+                category, parentIds.size(), childParentIds.size(), summary.parentBatchQueries, summary.childBatchQueries);
+    }
+
+    private static class ContextExpansion {
+        private final int resultIndex;
+        private final IndexSearchData requestedData;
+        private IndexSearchData originalData;
+        private String nextParentId;
+        private String nextChildParentId;
+        private int parentCount;
+        private int childCount;
+        private int targetChildDepth;
+        private final List<IndexSearchData> parentNodes = new ArrayList<>();
+        private final List<IndexSearchData> childNodes = new ArrayList<>();
+
+        private ContextExpansion(int resultIndex, IndexSearchData requestedData) {
+            this.resultIndex = resultIndex;
+            this.requestedData = requestedData;
+            this.originalData = requestedData;
+            this.nextParentId = requestedData.getParentId();
+        }
+    }
+
+    private static class ContextExpansionSummary {
+        private int vectorLinkCacheHits;
+        private int vectorLinkCacheMisses;
+        private int parentBatchQueries;
+        private int childBatchQueries;
     }
 
     public List<IndexSearchData> search(String question, int similarity_top_k, double similarity_cutoff,
@@ -812,7 +1124,7 @@ public class VectorStoreService {
     }
 
     public IndexSearchData getParentIndex(String parentId, String category) {
-        if (parentId == null) {
+        if (!hasText(parentId)) {
             return null;
         }
         long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
@@ -830,7 +1142,9 @@ public class VectorStoreService {
             }
             log.info("update parent cache | id: {}, data: {}",
                     parentId, indexSearchData != null ? indexSearchData.getId() : "miss");
-            vectorCache.putToParentElementCache(parentId, indexSearchData);
+            if (indexSearchData != null) {
+                vectorCache.putToParentElementCache(parentId, indexSearchData);
+            }
         }
         return indexSearchData;
     }
@@ -841,7 +1155,7 @@ public class VectorStoreService {
 
     public List<IndexSearchData> getChildIndex(String parentId, String category, List<String> sourceList) {
         List<IndexSearchData> result = Collections.emptyList();
-        if (parentId == null) {
+        if (!hasText(parentId)) {
             return result;
         }
         long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
@@ -874,6 +1188,7 @@ public class VectorStoreService {
             result = indexRecords.stream()
                     .map(this::toIndexSearchData)
                     .filter(Objects::nonNull)
+                    .sorted(this::compareChildOrder)
                     .collect(Collectors.toList());
             vectorCache.putToChildElementCache(parentId, result);
         }
