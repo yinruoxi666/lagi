@@ -731,7 +731,7 @@ public class VectorStoreService {
                     VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
             if (cached != null) {
                 summary.vectorLinkCacheHits++;
-                results.set(index, cached);
+                results.set(index, VectorLinkCacheData.copyWithDistance(cached, data.getDistance()));
                 continue;
             }
             summary.vectorLinkCacheMisses++;
