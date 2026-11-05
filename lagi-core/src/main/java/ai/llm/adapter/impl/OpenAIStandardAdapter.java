@@ -20,6 +20,8 @@ import ai.openai.pojo.ChatMessage;
 import ai.openai.utils.MultimodalTraceUtil;
 import ai.utils.AiGlobal;
 import cn.hutool.core.util.StrUtil;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 import org.slf4j.Logger;
@@ -28,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -59,8 +62,8 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
             return response.getData();
         }
         MultimodalTraceUtil.logRequest("http-dispatch", chatCompletionRequest, getApiAddress());
-        LlmApiResponse completions = OpenAiApiUtil.completions(reqApiKey, getApiAddress(), HTTP_TIMEOUT, chatCompletionRequest,
-                GptConvert::convert2ChatCompletionResult, GptConvert::convertByResponse);
+        LlmApiResponse completions = OpenAiApiUtil.completions(reqApiKey, getApiAddress(), HTTP_TIMEOUT, buildRequestJson(chatCompletionRequest),
+                GptConvert::convert2ChatCompletionResult, GptConvert::convertByResponse, defaultHeaders(reqApiKey), null);
         MultimodalTraceUtil.logResult("http-result", chatCompletionRequest, getApiAddress(), completions.getCode());
         if(completions.getCode() != 200) {
             logger.error("openai api : code{}  error  {}", completions.getCode(), completions.getMsg());
@@ -113,8 +116,8 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
 
     private Observable<ChatCompletionResult> openStandardStream(String apiKey, ChatCompletionRequest request) {
         MultimodalTraceUtil.logRequest("http-dispatch", request, getApiAddress());
-        LlmApiResponse completions = OpenAiApiUtil.streamCompletions(apiKey, getApiAddress(), HTTP_TIMEOUT, request,
-                GptConvert::convertSteamLine2ChatCompletionResult, GptConvert::convertByResponse);
+        LlmApiResponse completions = OpenAiApiUtil.streamCompletions(apiKey, getApiAddress(), HTTP_TIMEOUT, buildRequestJson(request),
+                GptConvert::convertSteamLine2ChatCompletionResult, GptConvert::convertByResponse, defaultHeaders(apiKey));
         MultimodalTraceUtil.logResult("http-result", request, getApiAddress(), completions.getCode());
         if(completions.getCode() != 200) {
             logger.error("openai stream api : code{} error {}", completions.getCode(), completions.getMsg());
@@ -181,6 +184,24 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
         return message != null && (StrUtil.isNotBlank(message.getContent())
                 || StrUtil.isNotBlank(message.getReasoning_content())
                 || (message.getTool_calls() != null && !message.getTool_calls().isEmpty()));
+    }
+
+    protected String buildRequestJson(ChatCompletionRequest request) {
+        String json = OpenAiApiUtil.serializeChatCompletionRequest(request);
+        String model = request.getModel();
+        if (model == null) {
+            return json;
+        }
+        String lowerModelName = model.toLowerCase(Locale.ROOT);
+        if (lowerModelName.contains("qwen3.5") || lowerModelName.contains("qwen3.6")
+                || lowerModelName.contains("qwen3.7") || lowerModelName.contains("deepseek-v4")) {
+            JsonObject payload = new JsonParser().parse(json).getAsJsonObject();
+            if (!payload.has("enable_thinking")) {
+                payload.addProperty("enable_thinking", false);
+            }
+            return payload.toString();
+        }
+        return json;
     }
 
     protected String getResponsesApiAddress() {

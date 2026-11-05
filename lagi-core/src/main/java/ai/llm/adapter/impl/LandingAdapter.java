@@ -90,7 +90,8 @@ public class LandingAdapter extends OpenAIStandardAdapter {
     @Override
     public String getApiAddress() {
         if (apiAddress == null) {
-            apiAddress = DEFAULT_BASE_URL + "/v1/chat/completions";
+            apiAddress = "cascade".equals(model) && endpoint != null && !endpoint.trim().isEmpty()
+                    ? endpoint : DEFAULT_BASE_URL + "/v1/chat/completions";
         }
         return apiAddress;
     }

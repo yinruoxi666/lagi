@@ -2,12 +2,10 @@ package ai.vector;
 
 import ai.bigdata.BigdataService;
 import ai.bigdata.pojo.TextIndexData;
-import ai.common.pojo.FileChunkResponse;
-import ai.common.pojo.FileInfo;
-import ai.common.pojo.IndexSearchData;
-import ai.common.pojo.VectorStoreConfig;
+import ai.common.pojo.*;
 import ai.common.utils.FileUtils;
 import ai.common.utils.ThreadPoolManager;
+import ai.embedding.impl.QwenEmbeddings;
 import ai.intent.IntentService;
 import ai.intent.enums.IntentStatusEnum;
 import ai.intent.impl.SampleIntentServiceImpl;
@@ -19,6 +17,7 @@ import ai.utils.LagiGlobal;
 import ai.utils.StoppingWordUtil;
 import ai.utils.qa.ChatCompletionUtil;
 import ai.vector.impl.BaseVectorStore;
+import ai.vector.diagnostics.VectorSearchPerformanceContext;
 import ai.vector.loader.DocumentLoader;
 import ai.vector.loader.impl.*;
 import ai.vector.loader.pojo.SplitConfig;
@@ -26,7 +25,11 @@ import ai.vector.loader.util.DocQaExtractor;
 import ai.vector.pojo.*;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import lombok.extern.slf4j.Slf4j;
@@ -44,18 +47,20 @@ import static ai.vector.VectorStoreConstant.FileChunkSource.*;
 public class VectorStoreService {
     private final Gson gson = new Gson();
     private final BaseVectorStore vectorStore;
-    private static final ExecutorService executor;
+    private static final ThreadPoolExecutor executor;
     private final Map<String, DocumentLoader> loaderMap = new HashMap<>();
     private static final List<String> DEFAULT_SOURCES = new ArrayList<>();
 
     static {
-        ThreadPoolManager.registerExecutor("vector-service", new ThreadPoolExecutor(30, 100, 10, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(100),
-                (r, executor) -> {
-                    log.error(StrUtil.format("线程池队({})任务过多请求被拒绝", "vector-service"));
-                }
-        ));
-        executor = ThreadPoolManager.getExecutor("vector-service");
+        ThreadPoolManager.registerExecutor(
+                "vector-service",
+                new ThreadPoolExecutor(
+                        30, 100, 10, TimeUnit.SECONDS,
+                        new ArrayBlockingQueue<>(100),
+                        VectorSearchPerformanceContext.diagnosticThreadFactory("vector-service"),
+                        new ThreadPoolExecutor.CallerRunsPolicy() // ★ 队列满时在提交线程执行
+                ));
+        executor = (ThreadPoolExecutor) ThreadPoolManager.getExecutor("vector-service");
         DEFAULT_SOURCES.add(FILE_CHUNK_SOURCE_FILE);
         DEFAULT_SOURCES.add(FILE_CHUNK_SOURCE_QA);
     }
@@ -182,8 +187,9 @@ public class VectorStoreService {
         CompletableFuture<List<List<FileChunkResponse.Document>>> qaFuture =
                 splitFuture.thenCompose(docs -> {
                     String name = file.getName().toLowerCase();
+                    boolean enableExcelToMd = (name.endsWith(".xls") || name.endsWith(".xlsx")) && VectorStoreConstant.ENABLE_EXCEL_TO_MD;
                     if (name.endsWith(".docx") || name.endsWith(".doc")
-                            || name.endsWith(".txt") || name.endsWith(".pdf")) {
+                            || name.endsWith(".txt") || name.endsWith(".pdf") || enableExcelToMd) {
                         return DocQaExtractor.parseTextAsync(
                                 docs, executor,
                                 (gIdx, cIdx, block) -> {
@@ -238,6 +244,10 @@ public class VectorStoreService {
         }).whenComplete((r, ex) -> {
             if (listener != null && ex != null) listener.onError(fileId, ex);
         });
+    }
+
+    public List<String> addSingleDocumentVectors(String fileId, String category) {
+        return null;
     }
 
     private List<FileInfo> getFileInfoList(Map<String, Object> metadatas, List<FileChunkResponse.Document> docList) {
@@ -348,10 +358,12 @@ public class VectorStoreService {
         if (isContextLinked) {
             if (!upsertRecords.isEmpty()) {
                 upsertRecords.get(0).getMetadata().put("parent_id", "");
+                upsertRecords.get(0).getMetadata().put("source", FILE_CHUNK_SOURCE_QA);
             }
             for (int i = 1; i < upsertRecords.size(); i++) {
                 String parentId = upsertRecords.get(i - 1).getId();
                 upsertRecords.get(i).getMetadata().put("parent_id", parentId);
+                upsertRecords.get(i).getMetadata().put("source", FILE_CHUNK_SOURCE_QA);
             }
         }
         this.upsert(upsertRecords, category);
@@ -486,7 +498,21 @@ public class VectorStoreService {
 
     public List<IndexSearchData> searchByContext(ChatCompletionRequest request, Map<String, Object> where) {
         List<ChatMessage> messages = request.getMessages();
-        IntentResult intentResult = intentService.detectIntent(request, where);
+        log.info("intent detect start");
+        VectorSearchPerformanceContext.info("上下文检索开始：消息数={}，category={}",
+                messages == null ? 0 : messages.size(), request.getCategory());
+        long intentStartedNanos = VectorSearchPerformanceContext.startTimer();
+        IntentResult intentResult;
+        try {
+            intentResult = intentService.detectIntent(request, where);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("intent.detect", "意图识别",
+                    VectorSearchPerformanceContext.elapsedMillis(intentStartedNanos),
+                    VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
+        }
+        VectorSearchPerformanceContext.info("意图识别结果：type={}，status={}，continuedIndex={}，已返回检索结果={}",
+                intentResult.getType(), intentResult.getStatus(), intentResult.getContinuedIndex(),
+                intentResult.getIndexSearchDataList() != null);
         if (intentResult.getIndexSearchDataList() != null) {
             return intentResult.getIndexSearchDataList();
         }
@@ -514,7 +540,8 @@ public class VectorStoreService {
         if (question == null) {
             question = ChatCompletionUtil.getLastMessage(request);
         }
-        return search(question, request.getCategory());
+        // fix invalid conditional query
+        return search(question, where, request.getCategory());
     }
 
     public List<IndexSearchData> search(String question, String category) {
@@ -522,25 +549,94 @@ public class VectorStoreService {
     }
 
     public List<IndexSearchData> search(String question, Map<String, Object> where, String category) {
-        int similarity_top_k = vectorStore.getConfig().getSimilarityTopK();
-        double similarity_cutoff = vectorStore.getConfig().getSimilarityCutoff();
-        category = ObjectUtils.defaultIfNull(category, vectorStore.getConfig().getDefaultCategory());
-        List<IndexSearchData> indexSearchDataList = search(question, similarity_top_k, similarity_cutoff, where, category);
-        Set<String> esIds = bigdataService.getIds(question, category);
-        if (esIds != null && !esIds.isEmpty()) {
-            Set<String> indexIds = indexSearchDataList.stream().map(IndexSearchData::getId).collect(Collectors.toSet());
-            indexIds.retainAll(esIds);
-            indexSearchDataList = indexSearchDataList.stream()
-                    .filter(indexSearchData -> indexIds.contains(indexSearchData.getId()))
-                    .collect(Collectors.toList());
+        long searchStartedNanos = VectorSearchPerformanceContext.startTimer();
+        try {
+            int similarity_top_k = vectorStore.getConfig().getSimilarityTopK();
+            double similarity_cutoff = vectorStore.getConfig().getSimilarityCutoff();
+            String targetCategory = ObjectUtils.defaultIfNull(category, vectorStore.getConfig().getDefaultCategory());
+            VectorSearchPerformanceContext.info(
+                    "向量检索业务开始：category={}，问题字符数={}，where条件数={}，topK={}，cutoff={}",
+                    targetCategory, question == null ? 0 : question.length(), where == null ? 0 : where.size(),
+                    similarity_top_k, similarity_cutoff);
+            log.info("VectorStoreService search | question: {}, category: {}, where: {}, similarity_top_k: {}, similarity_cutoff: {}",
+                    question, targetCategory, where, similarity_top_k, similarity_cutoff);
+
+            long vectorSearchStartedNanos = VectorSearchPerformanceContext.startTimer();
+            List<IndexSearchData> indexSearchDataList;
+            try {
+                indexSearchDataList = search(question, similarity_top_k, similarity_cutoff, where, targetCategory);
+            } finally {
+                VectorSearchPerformanceContext.recordStage("search.vector", "向量召回与cutoff过滤",
+                        VectorSearchPerformanceContext.elapsedMillis(vectorSearchStartedNanos),
+                        VectorSearchPerformanceContext.HTTP_WARN_MS);
+            }
+            log.info("VectorStoreService search | question: {}, category: {}, where: {}, result size: {}",
+                    question, targetCategory, where, indexSearchDataList.size());
+
+            long esStartedNanos = VectorSearchPerformanceContext.startTimer();
+            Set<String> esIds;
+            try {
+                esIds = bigdataService.getIds(question, targetCategory);
+            } finally {
+                VectorSearchPerformanceContext.recordStage("search.es", "ES候选ID查询",
+                        VectorSearchPerformanceContext.elapsedMillis(esStartedNanos),
+                        VectorSearchPerformanceContext.HTTP_WARN_MS);
+            }
+
+            long esFilterStartedNanos = VectorSearchPerformanceContext.startTimer();
+            if (esIds != null && !esIds.isEmpty()) {
+                Set<String> indexIds = indexSearchDataList.stream().map(IndexSearchData::getId).collect(Collectors.toSet());
+                indexIds.retainAll(esIds);
+                indexSearchDataList = indexSearchDataList.stream()
+                        .filter(indexSearchData -> indexIds.contains(indexSearchData.getId()))
+                        .collect(Collectors.toList());
+            }
+            VectorSearchPerformanceContext.recordStage("search.esFilter", "ES结果本地过滤",
+                    VectorSearchPerformanceContext.elapsedMillis(esFilterStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+            log.info("VectorStoreService search | question: {}, category: {}, where: {}, after es filter result size: {}",
+                    question, targetCategory, where, indexSearchDataList.size());
+
+            long resultLogStartedNanos = VectorSearchPerformanceContext.startTimer();
+            indexSearchDataList.forEach(indexSearchData -> {
+                log.info("VectorStoreService search result | id: {}, distance: {}, text: {}",
+                        indexSearchData.getId(), indexSearchData.getDistance(), indexSearchData.getText());
+            });
+            VectorSearchPerformanceContext.recordStage("search.resultLog", "召回结果日志输出",
+                    VectorSearchPerformanceContext.elapsedMillis(resultLogStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+
+            long extensionStartedNanos = VectorSearchPerformanceContext.startTimer();
+            try {
+                return processFutureResults(indexSearchDataList, targetCategory);
+            } finally {
+                VectorSearchPerformanceContext.recordStage("search.extension", "结果扩展总阶段",
+                        VectorSearchPerformanceContext.elapsedMillis(extensionStartedNanos),
+                        VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
+            }
+        } finally {
+            VectorSearchPerformanceContext.recordStage("search.total", "单次VectorStoreService.search",
+                    VectorSearchPerformanceContext.elapsedMillis(searchStartedNanos),
+                    VectorSearchPerformanceContext.ENDPOINT_WARN_MS);
         }
-        return processFutureResults(indexSearchDataList, category);
     }
 
     private List<IndexSearchData> processFutureResults(List<IndexSearchData> indexSearchDataList, String category) {
-        long startedAt = System.nanoTime();
+        long startedAt = VectorSearchPerformanceContext.startTimer();
         ContextExpansionSummary summary = new ContextExpansionSummary();
-        List<List<IndexSearchData>> extendedResults = extendIndexSearchDataBatch(indexSearchDataList, category, summary);
+        VectorSearchPerformanceContext.info("扩展批量处理开始：输入数={}，category={}，线程池状态={}",
+                indexSearchDataList.size(), category, VectorSearchPerformanceContext.poolStats(executor));
+        long batchStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<List<IndexSearchData>> extendedResults;
+        try {
+            extendedResults = extendIndexSearchDataBatch(indexSearchDataList, category, summary);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("extension.batch", "父子节点批量扩展",
+                    VectorSearchPerformanceContext.elapsedMillis(batchStartedNanos),
+                    VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
+        }
+
+        long aggregateStartedNanos = VectorSearchPerformanceContext.startTimer();
         Set<String> seenTexts = new HashSet<>();
         List<IndexSearchData> result = new ArrayList<>();
 
@@ -555,8 +651,11 @@ public class VectorStoreService {
                 result.add(mergeIndexSearchData(filteredList));
             }
         }
+        VectorSearchPerformanceContext.recordStage("extension.aggregate", "扩展结果去重与合并",
+                VectorSearchPerformanceContext.elapsedMillis(aggregateStartedNanos),
+                VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
 
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+        long elapsedMs = VectorSearchPerformanceContext.elapsedMillis(startedAt);
         String message = "Vector context expansion completed: category={}, initialHits={}, linkCacheHits={}, " +
                 "linkCacheMisses={}, parentBatchQueries={}, childBatchQueries={}, elapsedMs={}";
         if (elapsedMs >= 1000) {
@@ -566,6 +665,11 @@ public class VectorStoreService {
             log.debug(message, category, indexSearchDataList.size(), summary.vectorLinkCacheHits,
                     summary.vectorLinkCacheMisses, summary.parentBatchQueries, summary.childBatchQueries, elapsedMs);
         }
+        VectorSearchPerformanceContext.info("扩展批量处理完成：输入数={}，输出数={}，vectorLink命中={}，" +
+                        "vectorLink未命中={}，父节点批量查询={}，子节点批量查询={}，总耗时={}ms，线程池状态={}",
+                indexSearchDataList.size(), result.size(), summary.vectorLinkCacheHits,
+                summary.vectorLinkCacheMisses, summary.parentBatchQueries, summary.childBatchQueries,
+                elapsedMs, VectorSearchPerformanceContext.poolStats(executor));
         return result;
     }
 
@@ -577,11 +681,56 @@ public class VectorStoreService {
                 && mergedIndexSearchData.getFilename().get(0).isEmpty()) {
             splitChar = "\n";
         }
+        if (mergedIndexSearchData.getSource() != null && mergedIndexSearchData.getSource().equals(FILE_CHUNK_SOURCE_QA)) {
+            splitChar = "$$$";
+        }
         StringBuilder sb = new StringBuilder(mergedIndexSearchData.getText());
+        // 如果image不为空，则合并image
+        JsonArray mergedImages = new JsonArray();
+        if (mergedIndexSearchData.getImage() != null && !mergedIndexSearchData.getImage().isEmpty()) {
+            try {
+                JsonArray images = gson.fromJson(mergedIndexSearchData.getImage(), JsonArray.class);
+                if (images != null) {
+                    for (int i = 0; i < images.size(); i++) {
+                        mergedImages.add(images.get(i));
+                    }
+                }
+            } catch (Exception e) {
+                log.error("mergeIndexSearchData | id: {}, image parse error: {}",
+                        mergedIndexSearchData.getId(), e.getMessage());
+            }
+        }
+        // 设置初始文本偏移offset
+        int offset = sb.length();
         for (int i = 1; i < indexSearchDataList.size(); i++) {
             sb.append(splitChar).append(indexSearchDataList.get(i).getText());
+            // 合并image
+            if (indexSearchDataList.get(i).getImage() != null && !indexSearchDataList.get(i).getImage().isEmpty()) {
+                try {
+                    JsonArray images = gson.fromJson(indexSearchDataList.get(i).getImage(), JsonArray.class);
+                    if (images != null) {
+                        for (int j = 0; j < images.size(); j++) {
+                            // 修改image中的文本偏移offset
+                            JsonObject image = images.get(j).getAsJsonObject();
+                            if (image.has("offset")) {
+                                int imageOffset = image.get("offset").getAsInt();
+                                image.addProperty("offset", imageOffset + offset + splitChar.length());
+                            }
+                            mergedImages.add(images.get(j));
+                        }
+                    }
+                } catch (Exception e) {
+                    log.error("mergeIndexSearchData | id: {}, image parse error: {}",
+                            indexSearchDataList.get(i).getId(), e.getMessage());
+                }
+            }
+            // 更新文本偏移offset
+            offset += splitChar.length() + indexSearchDataList.get(i).getText().length();
         }
         mergedIndexSearchData.setText(sb.toString());
+        if (mergedImages.size() > 0) {
+            mergedIndexSearchData.setImage(mergedImages.toString());
+        }
         return mergedIndexSearchData;
     }
 
@@ -593,7 +742,10 @@ public class VectorStoreService {
 
         for (int index = 0; index < indexSearchDataList.size(); index++) {
             IndexSearchData data = indexSearchDataList.get(index);
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
             List<IndexSearchData> cached = vectorCache.getFromVectorLinkCache(data.getId());
+            VectorSearchPerformanceContext.recordCache("vector-link", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
             if (cached != null) {
                 summary.vectorLinkCacheHits++;
                 results.set(index, VectorLinkCacheData.copyWithDistance(cached, data.getDistance()));
@@ -615,7 +767,11 @@ public class VectorStoreService {
 
         for (ContextExpansion expansion : pendingExpansions) {
             List<IndexSearchData> extended = materializeContext(expansion);
+            long cachePutStartedNanos = VectorSearchPerformanceContext.startTimer();
             vectorCache.putToVectorLinkCache(expansion.requestedData.getId(), extended);
+            VectorSearchPerformanceContext.recordStage("cache.vectorLink.put", "vector-link缓存写入",
+                    VectorSearchPerformanceContext.elapsedMillis(cachePutStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
             results.set(expansion.resultIndex, extended);
         }
         return results;
@@ -730,7 +886,10 @@ public class VectorStoreService {
             if (!hasText(id)) {
                 continue;
             }
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
             IndexSearchData cached = vectorCache.getFromParentElementCache(id);
+            VectorSearchPerformanceContext.recordCache("parent", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
             if (cached == null) {
                 cacheMisses.add(id);
             } else {
@@ -742,7 +901,15 @@ public class VectorStoreService {
         }
 
         summary.parentBatchQueries++;
-        List<IndexRecord> indexRecords = fetch(cacheMisses, category);
+        long fetchStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = fetch(cacheMisses, category);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("parent.fetch", "父节点Chroma批量查询",
+                    VectorSearchPerformanceContext.elapsedMillis(fetchStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
         if (indexRecords == null) {
             return result;
         }
@@ -764,7 +931,10 @@ public class VectorStoreService {
             if (!hasText(parentId)) {
                 continue;
             }
+            long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
             List<IndexSearchData> cached = vectorCache.getFromChildElementCache(parentId);
+            VectorSearchPerformanceContext.recordCache("child", cached != null,
+                    VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
             if (cached == null) {
                 cacheMisses.add(parentId);
             } else {
@@ -787,7 +957,15 @@ public class VectorStoreService {
                 .category(category)
                 .where(buildAndQueryCondition(conditions))
                 .build();
-        List<IndexRecord> indexRecords = get(getEmbedding);
+        long getStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = get(getEmbedding);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("child.get", "子节点Chroma批量查询",
+                    VectorSearchPerformanceContext.elapsedMillis(getStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
         Map<String, List<IndexSearchData>> loaded = new HashMap<>();
         if (indexRecords != null) {
             for (IndexRecord indexRecord : indexRecords) {
@@ -902,16 +1080,32 @@ public class VectorStoreService {
         queryCondition.setN(similarity_top_k);
         queryCondition.setWhere(where);
         queryCondition.setCategory(category);
-        List<IndexRecord> indexRecords = this.query(queryCondition);
+        long queryStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = this.query(queryCondition);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("vectorStore.query", "VectorStore.query外部调用",
+                    VectorSearchPerformanceContext.elapsedMillis(queryStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
+        VectorSearchPerformanceContext.info("VectorStore.query返回：记录数={}", indexRecords.size());
+        long transformStartedNanos = VectorSearchPerformanceContext.startTimer();
         for (IndexRecord indexRecord : indexRecords) {
             if (indexRecord.getDistance() > similarity_cutoff) {
                 continue;
             }
+            log.info("打印匹配到向量 | 文本: {}, 距离: {}",
+                    indexRecord.getDocument(), indexRecord.getDistance());
             IndexSearchData indexSearchData = toIndexSearchData(indexRecord);
             if (indexSearchData != null) {
                 result.add(indexSearchData);
             }
         }
+        VectorSearchPerformanceContext.recordStage("vectorStore.transform", "向量结果cutoff与对象转换",
+                VectorSearchPerformanceContext.elapsedMillis(transformStartedNanos),
+                VectorSearchPerformanceContext.HTTP_WARN_MS);
+        VectorSearchPerformanceContext.info("向量结果转换完成：原始数={}，保留数={}", indexRecords.size(), result.size());
         return result;
     }
 
@@ -925,6 +1119,7 @@ public class VectorStoreService {
         indexSearchData.setCategory((String) indexRecord.getMetadata().get("category"));
         indexSearchData.setLevel((String) indexRecord.getMetadata().get("level"));
         indexSearchData.setFileId((String) indexRecord.getMetadata().get("file_id"));
+        indexSearchData.setMetadata(indexRecord.getMetadata());
         String filename = (String) indexRecord.getMetadata().get("filename");
         Long seq = indexRecord.getMetadata().get("seq") == null ? 0L : Long.parseLong((String) indexRecord.getMetadata().get("seq"));
         indexSearchData.setSeq(seq);
@@ -946,12 +1141,24 @@ public class VectorStoreService {
     }
 
     public IndexSearchData getParentIndex(String parentId, String category) {
-        if (parentId == null) {
+        if (!hasText(parentId)) {
             return null;
         }
+        long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
         IndexSearchData indexSearchData = vectorCache.getFromParentElementCache(parentId);
+        VectorSearchPerformanceContext.recordCache("parent", indexSearchData != null,
+                VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
         if (indexSearchData == null) {
-            indexSearchData = toIndexSearchData(this.fetch(parentId, category));
+            long fetchStartedNanos = VectorSearchPerformanceContext.startTimer();
+            try {
+                indexSearchData = toIndexSearchData(this.fetch(parentId, category));
+            } finally {
+                VectorSearchPerformanceContext.recordStage("parent.fetch", "父节点Chroma查询",
+                        VectorSearchPerformanceContext.elapsedMillis(fetchStartedNanos),
+                        VectorSearchPerformanceContext.HTTP_WARN_MS);
+            }
+            log.info("update parent cache | id: {}, data: {}",
+                    parentId, indexSearchData != null ? indexSearchData.getId() : "miss");
             if (indexSearchData != null) {
                 vectorCache.putToParentElementCache(parentId, indexSearchData);
             }
@@ -965,10 +1172,13 @@ public class VectorStoreService {
 
     public List<IndexSearchData> getChildIndex(String parentId, String category, List<String> sourceList) {
         List<IndexSearchData> result = Collections.emptyList();
-        if (parentId == null) {
+        if (!hasText(parentId)) {
             return result;
         }
+        long cacheStartedNanos = VectorSearchPerformanceContext.startTimer();
         result = vectorCache.getFromChildElementCache(parentId);
+        VectorSearchPerformanceContext.recordCache("child", result != null,
+                VectorSearchPerformanceContext.elapsedMillis(cacheStartedNanos));
         if (result != null) {
             return result;
         }
@@ -982,7 +1192,15 @@ public class VectorStoreService {
                 .category(category)
                 .where(where)
                 .build();
-        List<IndexRecord> indexRecords = this.get(getEmbedding);
+        long getStartedNanos = VectorSearchPerformanceContext.startTimer();
+        List<IndexRecord> indexRecords;
+        try {
+            indexRecords = this.get(getEmbedding);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("child.get", "子节点Chroma查询",
+                    VectorSearchPerformanceContext.elapsedMillis(getStartedNanos),
+                    VectorSearchPerformanceContext.HTTP_WARN_MS);
+        }
         if (indexRecords != null && !indexRecords.isEmpty()) {
             result = indexRecords.stream()
                     .map(this::toIndexSearchData)
@@ -1001,13 +1219,22 @@ public class VectorStoreService {
     }
 
     public List<IndexSearchData> extendText(int parentDepth, int childDepth, IndexSearchData data, String category) {
+        long extendStartedNanos = VectorSearchPerformanceContext.startTimer();
+        VectorSearchPerformanceContext.info(
+                "父子扩展开始：结果ID={}，source={}，parentId={}，parentDepth={}，childDepth={}",
+                data.getId(), data.getSource(), data.getParentId(), parentDepth, childDepth);
         List<IndexSearchData> resultList = new ArrayList<>();
         String parentId = data.getParentId();
         IndexSearchData originalDocData = data;
 
         if (FILE_CHUNK_SOURCE_LLM.equals(data.getSource())) {
             originalDocData = getParentIndex(parentId, category);
-            parentId = originalDocData.getParentId();
+            if (originalDocData != null) {
+                parentId = originalDocData.getParentId();
+            }
+            else {
+                originalDocData = data;
+            }
         }
 
         List<IndexSearchData> parentNodes = new ArrayList<>();
@@ -1038,6 +1265,7 @@ public class VectorStoreService {
         while (j < childDepth) {
             List<IndexSearchData> childDataList = getChildIndex(parentId, category);
             if (childDataList != null && !childDataList.isEmpty()) {
+                log.info("extendText - child {} : {}", j, childDataList.get(0).getId());
                 IndexSearchData childData = childDataList.get(0);
                 if (isRawData(childData)) {
                     resultList.add(childData);
@@ -1048,10 +1276,20 @@ public class VectorStoreService {
                 break;
             }
         }
+        List<IndexSearchData> copyList = new ArrayList<>();
         for (IndexSearchData indexSearchData : resultList) {
-            BeanUtil.copyProperties(data, indexSearchData, "text");
+            IndexSearchData indexSearchDataCopy = new IndexSearchData();
+            BeanUtil.copyProperties(indexSearchData, indexSearchDataCopy);
+            BeanUtil.copyProperties(data, indexSearchDataCopy, "text","image","distance");
+            log.info("打印原数据text内容{},distance距离：{}",data.getText(),data.getDistance());
+            log.info("打印复制后text内容{},distance距离：{}",indexSearchDataCopy.getText(),indexSearchDataCopy.getDistance());
+            copyList.add(indexSearchDataCopy);
         }
-        return resultList;
+        VectorSearchPerformanceContext.info(
+                "父子扩展结束：结果ID={}，实际父节点数={}，实际子循环数={}，输出节点数={}，耗时={}ms",
+                data.getId(), parentCount, j, copyList.size(),
+                VectorSearchPerformanceContext.elapsedMillis(extendStartedNanos));
+        return copyList;
     }
 
     private boolean isRawData(IndexSearchData data) {
@@ -1094,9 +1332,9 @@ public class VectorStoreService {
         this.vectorStore.delete(deleteEmbedding);
     }
 
-    public void chunkAdd(AddChunkEmbedding addChunkEmbedding) {
+    public AddEmbedding chunkAdd(AddChunkEmbedding addChunkEmbedding) {
         if (addChunkEmbedding == null || addChunkEmbedding.getData() == null || addChunkEmbedding.getData().isEmpty()) {
-            return;
+            return null;
         }
         String category = addChunkEmbedding.getCategory();
         if (category == null) {
@@ -1111,6 +1349,8 @@ public class VectorStoreService {
                 .data(addDataList)
                 .build();
         this.add(addEmbedding);
+        extractQuestionsFromDocument(addDataList,category);
+        return addEmbedding;
     }
 
     private List<AddEmbedding.AddEmbeddingData> getAddEmbeddingData(AddChunkEmbedding addChunkEmbedding) {
@@ -1230,8 +1470,10 @@ public class VectorStoreService {
             List<IndexSearchData> childIndexList = getChildIndex(chunkData.getId(), updateChunkEmbedding.getCategory());
             vectorCache.removeFromAllCache(chunkData.getId());
             vectorCache.removeFromAllCache(parentIndex.getId());
-            for (IndexSearchData indexSearchData : childIndexList) {
-                vectorCache.removeFromAllCache(indexSearchData.getId());
+            if (childIndexList != null && !childIndexList.isEmpty()) {
+                for (IndexSearchData indexSearchData : childIndexList) {
+                    vectorCache.removeFromAllCache(indexSearchData.getId());
+                }
             }
         }
         return updateDataList;
@@ -1349,4 +1591,44 @@ public class VectorStoreService {
             throw new RuntimeException("Failed to delete child nodes", e);
         }
     }
+    private void extractQuestionsFromDocument(List<AddEmbedding.AddEmbeddingData> addDataList, String category) {
+        //        // 生成扩展相关问题
+        for (AddEmbedding.AddEmbeddingData addData : addDataList) {
+            String json = DocQaExtractor.extractDocument(addData.getDocument());
+            if (json == null) {
+                log.warn("Failed to extract JSON from LLM response for document {}. Using original document.", addData.getDocument());
+                continue;
+            }
+            List<FileChunkResponse.Document> qaDocs = new ArrayList<>();
+            ObjectMapper objectMapper = new ObjectMapper();
+            try {
+                List<Map<String, String>> dataList = objectMapper.readValue(json, new TypeReference<List<Map<String, String>>>() {
+                });
+
+                List<FileInfo> fileList = new ArrayList<>();
+                for (Map<String, String> map : dataList) {
+                    String instruction = map.get("instruction");
+                    if (instruction != null && !instruction.trim().isEmpty()) {
+                        FileInfo fileInfo = new FileInfo();
+                        String embeddingId = UUID.randomUUID().toString().replace("-", "");
+                        fileInfo.setEmbedding_id(embeddingId);
+                        fileInfo.setText(instruction);
+                        Map<String, Object> tmpMetadatas = new HashMap<>(addData.getMetadata());
+                        tmpMetadatas.put("reference_document_id", addData.getId());
+                        tmpMetadatas.put("parent_id", addData.getId());
+                        tmpMetadatas.put("source", FILE_CHUNK_SOURCE_LLM);
+                        fileInfo.setMetadatas(tmpMetadatas);
+                        fileList.add(fileInfo);
+                    }
+                }
+                upsertFileVectors(fileList, category);
+            } catch (JsonProcessingException e) {
+                log.error("JSON parsing error for document {}: {}", addData.getDocument(), e.getMessage());
+            } catch (IOException e) {
+                log.error("Error processing document chunk", e);
+            }
+        }
+    }
+
+
 }

@@ -30,6 +30,7 @@ public class ChatCompletionRequest {
     private Double top_p;
     private ResponseFormat response_format;
     private Map<String, Object> stream_options;
+    private Boolean enable_search;
     private Boolean logprobs;
     private transient Boolean enableHook = true;
     private transient Boolean enableAfter = true;

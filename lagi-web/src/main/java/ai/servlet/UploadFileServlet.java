@@ -26,6 +26,7 @@ import ai.utils.LRUCacheUtil;
 import ai.vector.*;
 import ai.vector.pojo.UpsertRecord;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONObject;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonArray;
 import com.google.gson.reflect.TypeToken;
@@ -514,6 +515,7 @@ public class UploadFileServlet extends HttpServlet {
     }
 
 
+
     public class AddDocIndex implements Callable<JsonObject> {
         private final VectorDbService vectorDbService = new VectorDbService(config);
         private final File file;
@@ -677,6 +679,7 @@ public class UploadFileServlet extends HttpServlet {
                         t.markSuccess(file.getName(), fileId, allVectorIds);
                     }
                     else {
+                        log.error("Error adding vectors for file: " + file.getName(), ex);
                         t.markFailed(file.getName(), ex.getMessage());
                     }
                 }

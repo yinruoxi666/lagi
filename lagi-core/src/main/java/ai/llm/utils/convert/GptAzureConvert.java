@@ -1,6 +1,8 @@
 package ai.llm.utils.convert;
 
 import ai.common.exception.RRException;
+import ai.llm.adapter.impl.GPTAzureAdapter;
+import ai.llm.pojo.AzureChatCompletionChoice;
 import ai.llm.utils.LLMErrorConstants;
 import ai.openai.pojo.ChatCompletionResult;
 import com.google.gson.Gson;

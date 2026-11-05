@@ -50,8 +50,6 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
     public ChatCompletionResult completions(ChatCompletionRequest chatCompletionRequest) {
         String reqApiKey = getApiKey(chatCompletionRequest);
         setDefaultField(chatCompletionRequest);
-        chatCompletionRequest.setMax_completion_tokens(chatCompletionRequest.getMax_tokens());
-        chatCompletionRequest.setMax_tokens(null);
         if (ResponseProtocolUtil.isResponseProtocol(this)) {
             ResponseSessionContext sessionContext = SESSION_MANAGER.prepare(chatCompletionRequest, this);
             String json = toJson(ResponsesChatCompletionConverter.toRequest(chatCompletionRequest, sessionContext, getDeployment()));
@@ -65,6 +63,10 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
                     response.getData() == null ? null : response.getData().getId(),
                     extractAssistantMessage(response.getData()));
             return response.getData();
+        }
+        if (chatCompletionRequest.getMax_tokens() != null) {
+            chatCompletionRequest.setMax_completion_tokens(chatCompletionRequest.getMax_tokens());
+            chatCompletionRequest.setMax_tokens(null);
         }
         Map<String, String> headers = new HashMap<>();
         headers.put("Content-Type", "application/json");
@@ -107,6 +109,11 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
                         mergeAssistantMessage(assistantMessage.get(), chunk);
                     })
                     .doOnComplete(() -> SESSION_MANAGER.onSuccess(sessionContext, responseId.get(), assistantMessage.get()));
+        }
+        if (chatCompletionRequest.getMax_tokens() != null && chatCompletionRequest.getModel() != null
+                && chatCompletionRequest.getModel().startsWith("gpt-5")) {
+            chatCompletionRequest.setMax_completion_tokens(chatCompletionRequest.getMax_tokens());
+            chatCompletionRequest.setMax_tokens(null);
         }
         String apiUrl = getApiAddress();
         String apiKey = reqApiKey;

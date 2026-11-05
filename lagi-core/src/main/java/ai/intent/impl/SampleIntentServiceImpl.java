@@ -20,30 +20,33 @@ import ai.utils.*;
 import ai.utils.qa.ChatCompletionUtil;
 import ai.vector.VectorStoreService;
 import ai.vector.pojo.MultiQueryCondition;
+import ai.vector.diagnostics.VectorSearchPerformanceContext;
 import cn.hutool.core.util.StrUtil;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.stream.Collectors;
 
 
 @Slf4j
 public class SampleIntentServiceImpl implements IntentService {
     private static final String punctuations = "[\\.,;!\\?，。；！？]";
-    private static final ExecutorService executor;
+    private static final ThreadPoolExecutor executor;
     private static String KEY = "embedding_disabled";
     private static LRUCache<String, Boolean> cache = new LRUCache<>(1, 1, TimeUnit.HOURS);
     private static final LRUCache<List<ChatMessage>, Integer> BOUDARY_CACHE = new LRUCache<>(1, 7, TimeUnit.DAYS);
 
     static {
-        ThreadPoolManager.registerExecutor("vector_intent");
-        executor = ThreadPoolManager.getExecutor("vector_intent");
+        ThreadPoolManager.registerExecutor("vector_intent",
+                VectorSearchPerformanceContext.diagnosticThreadFactory("vector-intent"));
+        executor = (ThreadPoolExecutor) ThreadPoolManager.getExecutor("vector_intent");
     }
 
     private List<String> splitByPunctuation(String content) {
@@ -66,6 +69,9 @@ public class SampleIntentServiceImpl implements IntentService {
     @Override
     public IntentResult detectIntent(ChatCompletionRequest chatCompletionRequest, Map<String, Object> where) {
         IntentTypeEnum intentTypeEnum = detectType(chatCompletionRequest);
+        VectorSearchPerformanceContext.info("意图类型识别完成：type={}，消息数={}",
+                intentTypeEnum.getName(), chatCompletionRequest.getMessages() == null
+                        ? 0 : chatCompletionRequest.getMessages().size());
         IntentResult intentResult = new IntentResult();
         intentResult.setType(intentTypeEnum.getName());
         if (intentTypeEnum != IntentTypeEnum.TEXT
@@ -235,6 +241,7 @@ public class SampleIntentServiceImpl implements IntentService {
     }
 
     private static void setIntentByVector(ChatCompletionRequest chatCompletionRequest, Integer lIndex, String lastQ, IntentResult intentResult, Map<String, Object> where) {
+        long comparisonStartedNanos = VectorSearchPerformanceContext.startTimer();
         VectorStoreService vectorStoreService = new VectorStoreService();
         String lQ = chatCompletionRequest.getMessages().get(lIndex).getContent();
         String complexQ = lQ + lastQ;
@@ -254,9 +261,11 @@ public class SampleIntentServiceImpl implements IntentService {
                 .n(vectorStoreConfig.getSimilarityTopK())
                 .build();
         
-        List<List<IndexSearchData>> indexSearchDataList = vectorStoreService.search(multiQueryCondition);
-
         try {
+            VectorSearchPerformanceContext.TimedFuture<List<List<IndexSearchData>>> search =
+                    VectorSearchPerformanceContext.submit(executor, "vector-intent", "intent-vector", "batch",
+                            () -> vectorStoreService.search(multiQueryCondition));
+            List<List<IndexSearchData>> indexSearchDataList = search.get();
             List<IndexSearchData> l = indexSearchDataList.get(0);
             List<IndexSearchData> c = indexSearchDataList.get(1);
             boolean vectorContinue = false;
@@ -274,8 +283,16 @@ public class SampleIntentServiceImpl implements IntentService {
             } else {
                 intentResult.setIndexSearchDataList(l);
             }
+            VectorSearchPerformanceContext.info(
+                    "意图向量比较完成：last结果数={}，complex结果数={}，选择继续上下文={}",
+                    l.size(), c.size(), vectorContinue);
         } catch (Exception e) {
             log.error("detectIntent error", e);
+            VectorSearchPerformanceContext.error("意图向量比较异常", e);
+        } finally {
+            VectorSearchPerformanceContext.recordStage("intent.vectorComparison", "意图并行向量比较",
+                    VectorSearchPerformanceContext.elapsedMillis(comparisonStartedNanos),
+                    VectorSearchPerformanceContext.TASK_EXECUTION_WARN_MS);
         }
     }
 }

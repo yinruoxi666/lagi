@@ -2,6 +2,7 @@ package ai.vector.impl;
 
 import ai.llm.utils.LimitedCapacitySequentialLock;
 import ai.vector.pojo.IndexRecord;
+import ai.vector.pojo.MultiQueryCondition;
 import ai.vector.pojo.QueryCondition;
 import ai.vector.pojo.UpsertRecord;
 import ai.vector.pojo.VectorCollection;
@@ -48,6 +49,16 @@ public class ProxyVectorStore extends BaseVectorStore{
 
     @Override
     public List<IndexRecord> query(QueryCondition queryCondition) {
+        this.lock.acquire();
+        try {
+            return this.vectorStore.query(queryCondition);
+        } finally {
+            this.lock.release();
+        }
+    }
+
+    @Override
+    public List<List<IndexRecord>> query(MultiQueryCondition queryCondition) {
         this.lock.acquire();
         try {
             return this.vectorStore.query(queryCondition);

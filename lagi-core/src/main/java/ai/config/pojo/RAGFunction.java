@@ -27,4 +27,5 @@ public class RAGFunction {
     private String preloadCacheCategory;
     @JsonProperty("enable_excel_to_md")
     private boolean enableExcelToMd = false;
+    private Boolean useRag;
 }
