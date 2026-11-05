@@ -201,6 +201,14 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
             }
             return payload.toString();
         }
+        if (lowerModelName.contains("deepseek-flash")) {
+            JsonObject payload = new JsonParser().parse(json).getAsJsonObject();
+            JsonObject thinking = payload.has("thinking") && payload.get("thinking").isJsonObject()
+                    ? payload.getAsJsonObject("thinking") : new JsonObject();
+            thinking.addProperty("type", "disabled");
+            payload.add("thinking", thinking);
+            return payload.toString();
+        }
         return json;
     }
 

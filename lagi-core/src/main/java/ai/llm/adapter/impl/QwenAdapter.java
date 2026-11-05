@@ -13,6 +13,7 @@ import ai.llm.responses.ResponseProtocolUtil;
 import ai.llm.responses.ResponseSessionContext;
 import ai.llm.responses.ResponseSessionManager;
 import ai.llm.utils.convert.QwenConvert;
+import ai.llm.utils.CompletionDiagnostics;
 import ai.openai.pojo.*;
 import ai.utils.AiGlobal;
 import ai.utils.qa.ChatCompletionUtil;
@@ -76,24 +77,41 @@ public class QwenAdapter extends ModelService implements ILlmAdapter {
             return response.getData();
         }
 
+        String diagnosticId = CompletionDiagnostics.requestId();
+        String diagnosticStage = "client_init";
+        log.info("[QA-DIAG-0908] qwen_start id={} model={} maxTokens={} messageCount={} apiKeyPresent={}",
+                diagnosticId, CompletionDiagnostics.token(chatCompletionRequest.getModel()),
+                chatCompletionRequest.getMax_tokens(),
+                chatCompletionRequest.getMessages() == null ? 0 : chatCompletionRequest.getMessages().size(),
+                StrUtil.isNotBlank(reqApiKey));
         try {
 
             if (StrUtil.isNotBlank(chatCompletionRequest.getModel()) && multiModalModels.contains(chatCompletionRequest.getModel())) {
                 MultiModalConversation conversation = new MultiModalConversation();
+                diagnosticStage = "request_conversion";
                 MultiModalConversationParam conversationParam = convertMultiModalConversationRequest(chatCompletionRequest);
                 MultiModalConversationResult conversationResult ;
+                diagnosticStage = "sdk_call";
                 conversationResult = conversation.call(conversationParam);
+                diagnosticStage = "response_conversion";
                 return convertResponse(conversationResult);
             } else {
                 Generation gen = new Generation();
+                diagnosticStage = "request_conversion";
                 GenerationParam param = convertRequest(chatCompletionRequest);
                 GenerationResult result;
+                diagnosticStage = "sdk_call";
                 result = gen.call(param);
+                diagnosticStage = "response_conversion";
                 return convertResponse(result);
             }
 
 
         } catch (Exception e) {
+            log.error("[QA-DIAG-0908] qwen_raw_error id={} stage={} exception={} origin={} cause={}",
+                    diagnosticId, diagnosticStage, e.getClass().getName(),
+                    e.getStackTrace().length == 0 ? "none" : e.getStackTrace()[0].toString(),
+                    e.getCause() == null ? "none" : e.getCause().getClass().getName());
             RRException exception = QwenConvert.convert2RRexception(e);
             log.error("qwen  api code {} error {}", exception.getCode(), exception.getMsg());
             throw new RRException(exception.getCode(), exception.getMsg());

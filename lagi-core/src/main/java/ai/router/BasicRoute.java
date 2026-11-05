@@ -9,6 +9,7 @@ import ai.llm.adapter.ILlmAdapter;
 import ai.llm.pojo.ChatCompletionResultWithSource;
 import ai.llm.service.FreezingService;
 import ai.llm.utils.LLMErrorConstants;
+import ai.llm.utils.CompletionDiagnostics;
 import ai.medusa.utils.LCS;
 import ai.openai.pojo.ChatCompletionRequest;
 import ai.openai.pojo.ChatCompletionResult;
@@ -106,8 +107,15 @@ public class BasicRoute extends Route {
 
     @Override
     public RouteCompletionResult invokeLlm(ChatCompletionRequest request) {
+        String diagnosticId = CompletionDiagnostics.requestId();
         ILlmAdapter adapter = llmAdapters.get(name);
-        if (adapter != null && FreezingService.notFreezingAdapter(adapter)) {
+        boolean available = adapter != null && FreezingService.notFreezingAdapter(adapter);
+        log.info("[QA-DIAG-0908] route_candidate id={} routeBackend={} adapterFound={} available={} requestedModel={} configuredModel={} snapshotSize={}",
+                diagnosticId, CompletionDiagnostics.token(name), adapter != null, available,
+                CompletionDiagnostics.token(request == null ? null : request.getModel()),
+                adapter instanceof ModelService ? CompletionDiagnostics.token(((ModelService) adapter).getModel()) : "null",
+                llmAdapters.size());
+        if (available) {
             ChatCompletionRequest copy = new ChatCompletionRequest();
             BeanUtil.copyProperties(request, copy);
             try {
@@ -116,6 +124,10 @@ public class BasicRoute extends Route {
                 double priority = ((ModelService) adapter).getPriority();
                 return RouteCompletionResult.builder().result(result).priority(priority).build();
             } catch (RRException e) {
+                log.warn("[QA-DIAG-0908] route_candidate_error id={} routeBackend={} code={} requestedModel={} configuredModel={}",
+                        diagnosticId, CompletionDiagnostics.token(name), e.getCode(),
+                        CompletionDiagnostics.token(request.getModel()),
+                        CompletionDiagnostics.token(((ModelService) adapter).getModel()));
                 if (LLMErrorConstants.isContentSafetyBlocked(e.getCode())) {
                     throw e;
                 }

@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 public class ChromaV2VectorStore extends BaseVectorStore {
     private static final int TIMEOUT = 60 * 3;
+    private static final int GET_REQUEST_BODY_LOG_LIMIT = 8 * 1024;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
             .connectTimeout(TIMEOUT, TimeUnit.SECONDS)
@@ -710,13 +711,28 @@ public class ChromaV2VectorStore extends BaseVectorStore {
     }
 
     protected String postJson(String url, String jsonBody) {
+        String actualBody = jsonBody == null ? "{}" : jsonBody;
         RequestBody body = RequestBody.create(
-                jsonBody == null ? "{}" : jsonBody,
+                actualBody,
                 MediaType.get("application/json; charset=utf-8")
         );
         Request.Builder builder = new Request.Builder().url(url).post(body);
         addHeaders(builder, buildHeaders());
-        return execute(url, builder.build());
+        Request request = builder.build();
+        logGetRequestBody(request, actualBody);
+        return execute(url, request);
+    }
+
+    private void logGetRequestBody(Request request, String body) {
+        if (!VectorSearchPerformanceContext.isActive() || !"get".equals(httpOperation(request))) {
+            return;
+        }
+        String escapedBody = VectorSearchPerformanceContext.escapeForSingleLine(body);
+        boolean truncated = escapedBody.length() > GET_REQUEST_BODY_LOG_LIMIT;
+        String loggedBody = truncated ? escapedBody.substring(0, GET_REQUEST_BODY_LOG_LIMIT) : escapedBody;
+        VectorSearchPerformanceContext.info(
+                "Chroma get请求body={}，body字符数={}，日志截断={}",
+                loggedBody, body.length(), truncated);
     }
 
     protected String getJson(String url) {

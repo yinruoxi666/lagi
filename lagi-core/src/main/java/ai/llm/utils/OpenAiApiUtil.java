@@ -79,7 +79,11 @@ public class OpenAiApiUtil {
                                              Function<String, ChatCompletionResult> convertResponseFunc,
                                              Function<Response, Integer> convertErrorFunc,
                                              Map<String, String> headers, Proxy proxy) {
-        log.info("OpenAiApiUtil completions apiUrl: {}, json: {}", apiUrl, json);
+        String diagnosticId = CompletionDiagnostics.requestId();
+        long diagnosticStarted = System.nanoTime();
+        log.info("[QA-DIAG-0908] upstream_start id={} endpoint={} timeoutSeconds={} request={}",
+                diagnosticId, CompletionDiagnostics.endpoint(apiUrl), timeout,
+                CompletionDiagnostics.requestSummary(json));
         OkHttpClient client = new OkHttpClient.Builder()
                 .connectTimeout(timeout, TimeUnit.SECONDS)
                 .readTimeout(timeout, TimeUnit.SECONDS)
@@ -100,19 +104,35 @@ public class OpenAiApiUtil {
         Request request = requestBuilder.build();
         LlmApiResponse result = LlmApiResponse.builder().build();
         try (Response response = client.newCall(request).execute();) {
+            log.info("[QA-DIAG-0908] upstream_headers id={} httpStatus={} elapsedMs={}",
+                    diagnosticId, response.code(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
             String bodyStr = response.body().string();
+            log.info("[QA-DIAG-0908] upstream_response id={} httpStatus={} bodyChars={} shape={} elapsedMs={}",
+                    diagnosticId, response.code(), bodyStr.length(),
+                    CompletionDiagnostics.responseSummary(bodyStr), CompletionDiagnostics.elapsedMs(diagnosticStarted));
             if (response.code() != 200) {
                 Integer code = convertErrorFunc.apply(response);
+                log.warn("[QA-DIAG-0908] upstream_http_error id={} httpStatus={} mappedCode={}",
+                        diagnosticId, response.code(), code);
                 result.setCode(code);
                 result.setMsg(bodyStr);
                 return result;
             }
             result.setCode(200);
             result.setData(convertResponseFunc.apply(bodyStr));
+            log.info("[QA-DIAG-0908] upstream_converted id={} resultNull={} elapsedMs={}",
+                    diagnosticId, result.getData() == null, CompletionDiagnostics.elapsedMs(diagnosticStarted));
         } catch (IOException e) {
             result.setCode(LLMErrorConstants.TIME_OUT);
             result.setMsg(e.getMessage());
-            log.error(e.getMessage());
+            log.error("[QA-DIAG-0908] upstream_io_error id={} exception={} cause={} mappedCode={} elapsedMs={}",
+                    diagnosticId, e.getClass().getName(),
+                    e.getCause() == null ? "none" : e.getCause().getClass().getName(),
+                    result.getCode(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
+        } catch (RuntimeException e) {
+            log.error("[QA-DIAG-0908] upstream_processing_error id={} exception={} elapsedMs={}",
+                    diagnosticId, e.getClass().getName(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
+            throw e;
         }
         return result;
     }

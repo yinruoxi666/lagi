@@ -22,6 +22,8 @@ import ai.llm.pojo.ChatCompletionResultWithModel;
 import ai.llm.pojo.EnhanceChatCompletionRequest;
 import ai.llm.pojo.GetRagContext;
 import ai.llm.utils.LLMErrorConstants;
+import ai.llm.utils.CompletionDiagnostics;
+import org.slf4j.MDC;
 import ai.llm.utils.PolicyConstants;
 import ai.llm.utils.PollingScheduler;
 import ai.manager.AIManager;
@@ -76,40 +78,79 @@ public class CompletionsService implements ChatCompletion {
     }
 
     public ChatCompletionResult completions(ChatCompletionRequest chatCompletionRequest, List<IndexSearchData> indexSearchDataList) {
-        String apiKey = chatCompletionRequest.getApiKey();
-        // The execution model is specified
-        RRException r = new RRException(LLMErrorConstants.OTHER_ERROR, "{\"error\":\"backend is not enabled.\"}");
-        if (chatCompletionRequest.getModel() != null) {
-            ILlmAdapter appointAdapter = llmAdapterAIManager.getAdapter(chatCompletionRequest.getModel());
-            if (appointAdapter == null) {
-                throw new RRException(LLMErrorConstants.NO_AVAILABLE_MODEL, "{\"error\":\"No available model.\"}");
-            }
-            if (notFreezingAdapter(appointAdapter)) {
-                try {
-                    ChatCompletionResult result = appointAdapter.completions(chatCompletionRequest);
-                    unfreezeAdapter(appointAdapter);
-                    return result;
-                } catch (RRException e) {
-                    if (Boolean.TRUE.equals(chatCompletionRequest.getUseCallerProvidedApiKey())) {
-                        throw e;
+        String previousId = MDC.get(CompletionDiagnostics.MDC_KEY);
+        String requestId = UUID.randomUUID().toString();
+        MDC.put(CompletionDiagnostics.MDC_KEY, requestId);
+        long started = System.nanoTime();
+        String apiKey = chatCompletionRequest == null ? null : chatCompletionRequest.getApiKey();
+        String requestedModel = CompletionDiagnostics.token(chatCompletionRequest == null ? null : chatCompletionRequest.getModel());
+        String fallbackReason = "model_unspecified";
+        log.info("[QA-DIAG-0908] completion_start id={} thread={} requestedModel={} messageCount={}",
+                requestId, Thread.currentThread().getName(), requestedModel,
+                chatCompletionRequest == null || chatCompletionRequest.getMessages() == null ? 0 : chatCompletionRequest.getMessages().size());
+        try {
+            RRException r = new RRException(LLMErrorConstants.OTHER_ERROR, "{\"error\":\"backend is not enabled.\"}");
+            if (chatCompletionRequest.getModel() != null) {
+                ILlmAdapter appointAdapter = llmAdapterAIManager.getAdapter(chatCompletionRequest.getModel());
+                boolean available = appointAdapter != null && notFreezingAdapter(appointAdapter);
+                fallbackReason = appointAdapter == null ? "adapter_missing" : "adapter_frozen_or_limit";
+                log.info("[QA-DIAG-0908] adapter_selected id={} requestedModel={} adapter={} available={}",
+                        requestId, requestedModel,
+                        appointAdapter == null ? "null" : appointAdapter.getClass().getName(), available);
+                if (appointAdapter == null) {
+                    throw new RRException(LLMErrorConstants.NO_AVAILABLE_MODEL, "{\"error\":\"No available model.\"}");
+                }
+                if (available) {
+                    try {
+                        ChatCompletionResult result = appointAdapter.completions(chatCompletionRequest);
+                        unfreezeAdapter(appointAdapter);
+                        log.info("[QA-DIAG-0908] completion_success id={} resultNull={} choices={} elapsedMs={}",
+                                requestId, result == null,
+                                result == null || result.getChoices() == null ? 0 : result.getChoices().size(),
+                                CompletionDiagnostics.elapsedMs(started));
+                        return result;
+                    } catch (RRException e) {
+                        log.warn("[QA-DIAG-0908] adapter_error id={} requestedModel={} code={} exception={} elapsedMs={}",
+                                requestId, requestedModel, e.getCode(), e.getClass().getName(),
+                                CompletionDiagnostics.elapsedMs(started));
+                        if (Boolean.TRUE.equals(chatCompletionRequest.getUseCallerProvidedApiKey())) {
+                            throw e;
+                        }
+                        ApikeyUtil.saveInvalidApiKey(apiKey);
+                        Policy policy = getPolicy();
+                        if (LLMErrorConstants.isContentSafetyBlocked(e.getCode()) || !policy.getEnablePolicy()) {
+                            throw e;
+                        }
+                        freezingAdapterByErrorCode(appointAdapter, e.getCode());
+                        fallbackReason = "adapter_error";
+                        r = e;
                     }
-                    ApikeyUtil.saveInvalidApiKey(apiKey);
-                    Policy policy = getPolicy();
-                    if (LLMErrorConstants.isContentSafetyBlocked(e.getCode()) || !policy.getEnablePolicy()) {
-                        throw e;
-                    }
-                    freezingAdapterByErrorCode(appointAdapter, e.getCode());
-                    r = e;
                 }
             }
+            String routeRule = getRoute();
+            Route route = Routers.getInstance().getRoute(routeRule);
+            log.warn("[QA-DIAG-0908] fallback id={} requestedModel={} reason={} routeRule={} routeFound={} lastCode={} elapsedMs={}",
+                    requestId, requestedModel, fallbackReason, CompletionDiagnostics.token(routeRule),
+                    route != null, r.getCode(), CompletionDiagnostics.elapsedMs(started));
+            // Diagnostic only: preserve existing fallback and exception behavior for reproduction.
+            RouteCompletionResult result = route.invokeLlm(chatCompletionRequest);
+            if (result != null) {
+                return result.getResult();
+            }
+            throw r;
+        } catch (RuntimeException e) {
+            log.error("[QA-DIAG-0908] completion_failed id={} requestedModel={} exception={} cause={} elapsedMs={}",
+                    requestId, requestedModel, e.getClass().getName(),
+                    e.getCause() == null ? "none" : e.getCause().getClass().getName(),
+                    CompletionDiagnostics.elapsedMs(started));
+            throw e;
+        } finally {
+            if (previousId == null) {
+                MDC.remove(CompletionDiagnostics.MDC_KEY);
+            } else {
+                MDC.put(CompletionDiagnostics.MDC_KEY, previousId);
+            }
         }
-        String routeRule = getRoute();
-        Route route = Routers.getInstance().getRoute(routeRule);
-        RouteCompletionResult result = route.invokeLlm(chatCompletionRequest);
-        if (result != null) {
-            return result.getResult();
-        }
-        throw r;
     }
 
     public ChatCompletionResult completions(ILlmAdapter adapter, ChatCompletionRequest chatCompletionRequest) {
