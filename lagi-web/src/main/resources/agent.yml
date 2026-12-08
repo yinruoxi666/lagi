@@ -294,3 +294,11 @@ agents:
   # Agent for violation_content_recognition,automatically scan text to quickly retrieve illegal or infringing content
   - name: violation_content_recognition
     driver: TBD
+
+  # Configure these values for the Lydaas deployment before using this agent.
+  - name: pek_icdh
+    driver: ai.agent.chat.lydaas.PekIcdhAgent
+    token: ""
+    appId: ""
+    tenantId: ""
+    userId: ""

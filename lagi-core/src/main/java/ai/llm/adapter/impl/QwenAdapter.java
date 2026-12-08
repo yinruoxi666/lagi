@@ -50,7 +50,8 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @LLM(modelNames = {"qwen-turbo","qwen-plus","qwen-max","qwen-max-1201","qwen-max-longcontext",
-        "qwen-flash","qwen3.5-plus","qwen3.5-flash","qwen3-max","qwen3-coder-plus","qwen3-coder-flash"})
+        "qwen-flash","qwen3.5-plus","qwen3.5-flash","qwen3-max","qwen3-coder-plus","qwen3-coder-flash",
+        "qwen3.6-plus","qwen3.5-397b-a17b","qwen3.5-122b-a10b"})
 public class QwenAdapter extends ModelService implements ILlmAdapter {
     private static final int HTTP_TIMEOUT = AiGlobal.LLM_TIME_OUT_SECONDS;
     private static final ResponseSessionManager SESSION_MANAGER = ResponseSessionManager.getInstance();

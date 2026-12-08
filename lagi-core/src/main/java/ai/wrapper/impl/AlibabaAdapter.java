@@ -19,6 +19,12 @@ public class AlibabaAdapter extends CommonAdapter implements IWrapper {
         modelDriverMap.put("qwen3.5-plus", "ai.llm.adapter.impl.QwenAdapter");
         modelDriverMap.put("qwen3-max", "ai.llm.adapter.impl.QwenAdapter");
         modelDriverMap.put("qwen3.6-plus", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen-flash", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen3.5-flash", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen3.5-397b-a17b", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen3.5-122b-a10b", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen3-coder-plus", "ai.llm.adapter.impl.QwenAdapter");
+        modelDriverMap.put("qwen3-coder-flash", "ai.llm.adapter.impl.QwenAdapter");
 
         modelDriverMap.put("asr", "ai.audio.adapter.impl.AlibabaAudioAdapter");
 
