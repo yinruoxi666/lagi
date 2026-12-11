@@ -194,7 +194,8 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
         }
         String lowerModelName = model.toLowerCase(Locale.ROOT);
         if (lowerModelName.contains("qwen3.5") || lowerModelName.contains("qwen3.6")
-                || lowerModelName.contains("qwen3.7") || lowerModelName.contains("deepseek-v4")) {
+                || lowerModelName.contains("qwen3.7") || lowerModelName.contains("deepseek-v4")
+                || lowerModelName.equals("qwen4-35b-a3b")) {
             JsonObject payload = new JsonParser().parse(json).getAsJsonObject();
             if (!payload.has("enable_thinking")) {
                 payload.addProperty("enable_thinking", false);
