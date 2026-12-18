@@ -79,7 +79,7 @@ public class CompletionsService implements ChatCompletion {
 
     public ChatCompletionResult completions(ChatCompletionRequest chatCompletionRequest, List<IndexSearchData> indexSearchDataList) {
         String previousId = MDC.get(CompletionDiagnostics.MDC_KEY);
-        String requestId = UUID.randomUUID().toString();
+        String requestId = CompletionDiagnostics.requestId();
         MDC.put(CompletionDiagnostics.MDC_KEY, requestId);
         long started = System.nanoTime();
         String apiKey = chatCompletionRequest == null ? null : chatCompletionRequest.getApiKey();

@@ -9,9 +9,37 @@ import org.slf4j.MDC;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-/** Temporary metadata-only probes for the 2026-09-08 document QA incident. */
+/** Metadata only. No request or response content is included in network diagnostics. */
 public final class CompletionDiagnostics {
     public static final String MDC_KEY = "lagiCompletionDiagnosticId";
+    static final String TRACE_KEY = "lagiBusinessTraceId";
+
+    static String safeId(String value) {
+        return value != null && value.matches("[A-Za-z0-9._:-]{1,128}") ? value : "-";
+    }
+
+    public static final class Scope implements AutoCloseable {
+        private final String previousId = MDC.get(MDC_KEY);
+        private final String previousTrace = MDC.get(TRACE_KEY);
+
+        public Scope(String tlog, String traceHeader, String traceparent) {
+            String trace = safeId(tlog);
+            if ("-".equals(trace)) trace = safeId(traceHeader);
+            if ("-".equals(trace) && traceparent != null
+                    && traceparent.matches("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")) {
+                trace = traceparent.substring(3, 35);
+            }
+            MDC.put(MDC_KEY, UUID.randomUUID().toString());
+            MDC.put(TRACE_KEY, trace);
+        }
+
+        @Override public void close() {
+            if (previousId == null) MDC.remove(MDC_KEY);
+            else MDC.put(MDC_KEY, previousId);
+            if (previousTrace == null) MDC.remove(TRACE_KEY);
+            else MDC.put(TRACE_KEY, previousTrace);
+        }
+    }
 
     private CompletionDiagnostics() {
     }

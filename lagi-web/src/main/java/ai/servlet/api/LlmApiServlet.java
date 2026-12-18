@@ -21,6 +21,7 @@ import ai.llm.schedule.QueueSchedule;
 import ai.llm.service.CompletionsService;
 import ai.llm.service.LlmRouterDispatcher;
 import ai.llm.utils.CompletionUtil;
+import ai.llm.utils.CompletionDiagnostics;
 import ai.llm.utils.LLMErrorConstants;
 import ai.llm.utils.ThinkTagContentFilter;
 import ai.manager.LlmManager;
@@ -254,6 +255,15 @@ public class LlmApiServlet extends BaseServlet {
      */
     protected void executeCompletion(HttpServletRequest req, HttpServletResponse resp,
                                      ChatCompletionRequest chatCompletionRequest) throws IOException {
+        try (CompletionDiagnostics.Scope ignored = new CompletionDiagnostics.Scope(
+                req.getHeader("tlogTraceId"), req.getHeader("X-Trace-Id"), req.getHeader("traceparent"))) {
+            resp.setHeader("X-Request-ID", CompletionDiagnostics.requestId());
+            executeTracedCompletion(req, resp, chatCompletionRequest);
+        }
+    }
+
+    private void executeTracedCompletion(HttpServletRequest req, HttpServletResponse resp,
+                                         ChatCompletionRequest chatCompletionRequest) throws IOException {
         resp.setContentType("application/json;charset=utf-8");
         PrintWriter out = resp.getWriter();
         String apiKey = chatCompletionRequest.getApiKey();

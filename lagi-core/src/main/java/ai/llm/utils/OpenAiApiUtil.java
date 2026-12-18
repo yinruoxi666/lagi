@@ -28,8 +28,9 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class OpenAiApiUtil {
 
@@ -41,6 +42,7 @@ public class OpenAiApiUtil {
             TimeUnit.MINUTES
     );
     private static final Logger log = LoggerFactory.getLogger(OpenAiApiUtil.class);
+    private static final Pattern MODEL = Pattern.compile("\"model\"\\s*:\\s*\"([^\"\\\\\\p{Cntrl}]{1,200})\"");
 
     public static LlmApiResponse completions(String apikey, String apiUrl,
                                              Integer timeout,
@@ -84,7 +86,10 @@ public class OpenAiApiUtil {
         log.info("[QA-DIAG-0908] upstream_start id={} endpoint={} timeoutSeconds={} request={}",
                 diagnosticId, CompletionDiagnostics.endpoint(apiUrl), timeout,
                 CompletionDiagnostics.requestSummary(json));
+        HttpUrl url = HttpUrl.get(apiUrl);
+        LlmHttpPerformanceListener perf = new LlmHttpPerformanceListener(diagnosticId, modelName(json), url, false);
         OkHttpClient client = new OkHttpClient.Builder()
+                .eventListener(perf)
                 .connectTimeout(timeout, TimeUnit.SECONDS)
                 .readTimeout(timeout, TimeUnit.SECONDS)
                 .writeTimeout(timeout, TimeUnit.SECONDS)
@@ -94,7 +99,7 @@ public class OpenAiApiUtil {
         MediaType mediaType = MediaType.get("application/json");
         RequestBody body = RequestBody.create(json, mediaType);
         Request.Builder requestBuilder = new Request.Builder()
-                .url(apiUrl)
+                .url(url)
                 .post(body);
         if (headers != null) {
             for (Map.Entry<String, String> header : headers.entrySet()) {
@@ -103,6 +108,7 @@ public class OpenAiApiUtil {
         }
         Request request = requestBuilder.build();
         LlmApiResponse result = LlmApiResponse.builder().build();
+        perf.start();
         try (Response response = client.newCall(request).execute();) {
             log.info("[QA-DIAG-0908] upstream_headers id={} httpStatus={} elapsedMs={}",
                     diagnosticId, response.code(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
@@ -112,12 +118,12 @@ public class OpenAiApiUtil {
                     CompletionDiagnostics.responseSummary(bodyStr), CompletionDiagnostics.elapsedMs(diagnosticStarted));
             if (response.code() != 200) {
                 Integer code = convertErrorFunc.apply(response);
-                log.warn("[QA-DIAG-0908] upstream_http_error id={} httpStatus={} mappedCode={}",
-                        diagnosticId, response.code(), code);
+                perf.failure(null, response, code);
                 result.setCode(code);
                 result.setMsg(bodyStr);
                 return result;
             }
+            perf.headers();
             result.setCode(200);
             result.setData(convertResponseFunc.apply(bodyStr));
             log.info("[QA-DIAG-0908] upstream_converted id={} resultNull={} elapsedMs={}",
@@ -125,10 +131,7 @@ public class OpenAiApiUtil {
         } catch (IOException e) {
             result.setCode(LLMErrorConstants.TIME_OUT);
             result.setMsg(e.getMessage());
-            log.error("[QA-DIAG-0908] upstream_io_error id={} exception={} cause={} mappedCode={} elapsedMs={}",
-                    diagnosticId, e.getClass().getName(),
-                    e.getCause() == null ? "none" : e.getCause().getClass().getName(),
-                    result.getCode(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
+            perf.failure(e, null, result.getCode());
         } catch (RuntimeException e) {
             log.error("[QA-DIAG-0908] upstream_processing_error id={} exception={} elapsedMs={}",
                     diagnosticId, e.getClass().getName(), CompletionDiagnostics.elapsedMs(diagnosticStarted));
@@ -240,14 +243,17 @@ public class OpenAiApiUtil {
                                                    Function<String, ChatCompletionResult> convertResponseFunc,
                                                    Function<Response, Integer> convertErrorFunc, Map<String, String> headers,
                                                    Proxy proxy) {
-        OkHttpClient client = createStreamingClient(timeout, proxy);
+        String model = modelName(json);
+        HttpUrl url = HttpUrl.get(apiUrl);
+        LlmHttpPerformanceListener perf = new LlmHttpPerformanceListener(CompletionDiagnostics.requestId(), model, url, true);
+        OkHttpClient client = perf.observeStream(createStreamingClient(timeout, proxy));
         MediaType mediaType = MediaType.get("application/json");
         RequestBody body = RequestBody.create(json, mediaType);
         Request.Builder requestBuilder = new Request.Builder()
-                .url(apiUrl)
+                .url(url)
                 .header("Accept", "text/event-stream")
                 .header("timestamp", String.valueOf(System.currentTimeMillis()))
-                .post(body);
+                .post(perf.observeBody(body));
         if (headers != null) {
             for (Map.Entry<String, String> header : headers.entrySet()) {
                 requestBuilder.addHeader(header.getKey(), header.getValue());
@@ -257,28 +263,17 @@ public class OpenAiApiUtil {
         LlmApiResponse result = LlmApiResponse.builder().build();
         EventSource.Factory factory = EventSources.createFactory(client);
         ObservableList<ChatCompletionResult> res = new ObservableList<>();
-        // 记录调用开始时间
-        final long startTime = System.currentTimeMillis();
-        // 记录状态(0：未记录；1:已记录)
-        AtomicBoolean recorded = new AtomicBoolean(false);
-        String raw = null;
-        String key = "\"model\":\"";
-        int start = json.indexOf(key);
-        if (start >= 0) {
-            start += key.length();
-            int end = json.indexOf('"', start);
-            if (end > 0) {
-                raw = json.substring(start, end);
-            }
-        }
-        final String model = raw;
+        perf.start();
         factory.newEventSource(request, new EventSourceListener() {
+            private boolean recorded;
+
             @Override
             public void onOpen(@NotNull EventSource eventSource, @NotNull Response response) {
 //                log.info("ServerSentEventUtil streamCompletions onOpen: response = {}", response);
                 int code = response.code();
                 if (code != 200) {
                     result.setCode(convertErrorFunc.apply(response));
+                    perf.failure(null, response, result.getCode());
                     result.setMsg(readResponseBody(response));
                     closeConnection(eventSource);
                 } else {
@@ -290,11 +285,13 @@ public class OpenAiApiUtil {
             @Override
             public void onEvent(@NotNull EventSource eventSource, @Nullable String id, @Nullable String type, @NotNull String data) {
 //                log.info("ServerSentEventUtil streamCompletions onEvent: data = {}" , data);
-                if (!recorded.get()) {
-                    log.info("model:{}, First stream data received after {} ms", model, System.currentTimeMillis() - startTime);
-                    recorded.set(true);
-                }
+                long elapsed = recorded ? -1 : perf.elapsedMs();
                 ChatCompletionResult chatCompletionResult = convertResponseFunc.apply(data);
+                if (!recorded) {
+                    recorded = true;
+                    log.info("model:{}, First stream data received after {} ms", model, elapsed);
+                    perf.firstEvent(elapsed, chatCompletionResult == null ? null : chatCompletionResult.getId());
+                }
                 if (chatCompletionResult != null) {
                     res.add(chatCompletionResult);
                 }
@@ -311,14 +308,13 @@ public class OpenAiApiUtil {
                     result.setCode(LLMErrorConstants.OTHER_ERROR);
                     result.setMsg(errorMessage(t));
                 }
-                if(t != null) {
-                    log.error("model request failed error {}", t.getMessage());
-                }
+                perf.failure(t, response, result.getCode());
                 closeConnection(eventSource);
             }
 
             @Override
             public void onClosed(@NotNull EventSource eventSource) {
+                if (!recorded) perf.failure(null, null, null);
                 closeConnection(eventSource);
             }
 
@@ -333,6 +329,11 @@ public class OpenAiApiUtil {
         result.setStreamData(Observable.fromIterable(iterable));
 //        result.setStreamData(res.getObservable());
         return result;
+    }
+
+    private static String modelName(String json) {
+        Matcher match = MODEL.matcher(json);
+        return match.find() ? match.group(1) : "unknown";
     }
 
     static OkHttpClient createStreamingClient(Integer timeout, Proxy proxy) {
