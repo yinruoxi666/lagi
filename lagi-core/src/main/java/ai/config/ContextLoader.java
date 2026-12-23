@@ -33,6 +33,13 @@ public class ContextLoader {
     private static final Properties PROPERTIES = new Properties();
 
     public static GlobalConfigurations configuration = null;
+    private static volatile String loadedConfigPath;
+
+    public static boolean isSiteConfigLoaded() {
+        String loaded = loadedConfigPath;
+        String configured = System.getProperty("linkmind.config");
+        return loaded != null && configured != null && loaded.equals(configured.trim());
+    }
 
     public static String getProperties(String key) {
         return PROPERTIES.getProperty(key);
@@ -92,6 +99,7 @@ public class ContextLoader {
     }
 
     public static void loadContextByResource(String yamlName, String extensionJarFolder) {
+        loadedConfigPath = null;
         InputStream resourceAsStream = ContextLoader.class.getResourceAsStream("/" + yamlName);
         if (resourceAsStream == null) {
             throw new RuntimeException("classpath resource not found: " + yamlName);
@@ -132,6 +140,7 @@ public class ContextLoader {
     }
 
     public static void loadContextByFilePath(String filePath, String extensionJarFolder) {
+        loadedConfigPath = null;
         try {
             loadProperties(Files.newInputStream(Paths.get(filePath)));
 
@@ -152,6 +161,7 @@ public class ContextLoader {
                 configuration = loadedConfiguration;
                 BeanManageUtil.initBeans();
                 reader.close();
+                loadedConfigPath = filePath;
             } catch (Exception e) {
                 configuration = null;
                 reader.close();
@@ -177,6 +187,7 @@ public class ContextLoader {
         if (extensionJarFolder == null) {
             extensionJarFolder = "extension";
         }
+        loadedConfigPath = null;
         LlmManager.getInstance().clear();
         Html2ContentManager.getInstance().clear();
         LlmInstructionManager.getInstance().clear();

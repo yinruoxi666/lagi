@@ -44,6 +44,15 @@
     </filter-mapping>
 
     <servlet>
+        <servlet-name>readiness</servlet-name>
+        <servlet-class>ai.servlet.api.ReadinessServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>readiness</servlet-name>
+        <url-pattern>/health/ready</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
         <servlet-name>search</servlet-name>
         <servlet-class>ai.servlet.SearchServlet</servlet-class>
         <load-on-startup>1</load-on-startup>

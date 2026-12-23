@@ -94,6 +94,17 @@ public class LlmApiServlet extends BaseServlet {
     public void init() throws ServletException {
         medusaService.init();
         super.init();
+        if (getClass() == LlmApiServlet.class) {
+            getServletContext().setAttribute(ReadinessServlet.LLM_INITIALIZED, Boolean.TRUE);
+        }
+    }
+
+    @Override
+    public void destroy() {
+        if (getClass() == LlmApiServlet.class) {
+            getServletContext().removeAttribute(ReadinessServlet.LLM_INITIALIZED);
+        }
+        super.destroy();
     }
 
     @Override
