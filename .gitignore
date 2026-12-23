@@ -17,6 +17,8 @@ target/
 .settings
 .springBeans
 .sts4-cache
+/lagi-core/bin/
+/lagi-web/bin/
 
 ### NetBeans ###
 /nbproject/private/
@@ -37,6 +39,7 @@ build/
 ### Vibe Coding ###
 .claude/
 .codex/
+/.codegraph/
 .cursor/
 /CLAUDE.md
 
@@ -47,6 +50,7 @@ build/
 /lagi-web/src/main/webapp/static/
 /lagi-examples/
 /lagi-web/dependency-reduced-pom.xml
+/lagi-jar.tar
 
 # Local runtime data
 /lagi-web/saas.db*
