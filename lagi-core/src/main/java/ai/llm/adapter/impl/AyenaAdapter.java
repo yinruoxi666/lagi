@@ -96,8 +96,6 @@ public class AyenaAdapter extends ModelService implements ILlmAdapter {
     }
 
     private void setDefaultModel(ChatCompletionRequest request) {
-        if (request.getModel() == null) {
-            request.setModel(getModel());
-        }
+        applyModelAlias(request);
     }
 }

@@ -187,8 +187,18 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
     }
 
     protected String buildRequestJson(ChatCompletionRequest request) {
-        String json = OpenAiApiUtil.serializeChatCompletionRequest(request);
-        String model = request.getModel();
+        ChatCompletionRequest effectiveRequest = request;
+        if (request != null && !request.isModelAliasResolved()) {
+            String resolvedModel = resolveModelAlias(request.getModel());
+            if (resolvedModel != null && !resolvedModel.equals(request.getModel())) {
+                effectiveRequest = copyRequest(request);
+                effectiveRequest.setOriginalModel(request.getModel());
+                effectiveRequest.setModel(resolvedModel);
+                effectiveRequest.setModelAliasResolved(true);
+            }
+        }
+        String json = OpenAiApiUtil.serializeChatCompletionRequest(effectiveRequest);
+        String model = effectiveRequest == null ? null : effectiveRequest.getModel();
         if (model == null) {
             return json;
         }
@@ -265,7 +275,7 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
     @Override
     protected void setDefaultField(ChatCompletionRequest request) {
         super.setDefaultField(request);
-        if(request.getModel().startsWith("gpt")) {
+        if(request.getModel() != null && request.getModel().startsWith("gpt")) {
             ResponsesChatCompletionConverter.fixupFunctionCallId(request);
         }
         if(Boolean.TRUE.equals(request.getStream())) {

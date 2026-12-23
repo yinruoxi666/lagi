@@ -25,6 +25,40 @@ public class AIManager<T> {
         }
     }
 
+    public void registerAlias(String aliasKey, String targetKey) {
+        if (aliasKey == null || targetKey == null) {
+            return;
+        }
+        String trimmedAlias = aliasKey.trim();
+        String trimmedTarget = targetKey.trim();
+        if (trimmedAlias.isEmpty() || trimmedAlias.equals(trimmedTarget)) {
+            return;
+        }
+        T target = aiMap.get(trimmedTarget);
+        if (target != null) {
+            aiMap.putIfAbsent(trimmedAlias, target);
+        }
+    }
+
+    public void registerConfiguredAliases() {
+        List<Map.Entry<String, T>> entries = new ArrayList<>(aiMap.entrySet());
+        for (Map.Entry<String, T> entry : entries) {
+            String registeredKey = entry.getKey();
+            T adapter = entry.getValue();
+            if (!(adapter instanceof ModelService)) {
+                continue;
+            }
+            ModelService modelService = (ModelService) adapter;
+            for (Map.Entry<String, String> aliasEntry : modelService.getAliasMap().entrySet()) {
+                String aliasKey = aliasEntry.getKey();
+                String targetModel = aliasEntry.getValue();
+                if (registeredKey.equals(targetModel) && !aliasKey.equals(registeredKey)) {
+                    aiMap.putIfAbsent(aliasKey, adapter);
+                }
+            }
+        }
+    }
+
 
     public T getAdapter(String key) {
         return aiMap.get(key);

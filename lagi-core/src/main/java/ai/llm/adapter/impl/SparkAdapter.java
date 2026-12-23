@@ -33,7 +33,6 @@ public class SparkAdapter extends ModelService implements ILlmAdapter {
 
     @Override
     public Observable<ChatCompletionResult> streamCompletions(ChatCompletionRequest chatCompletionRequest) {
-        setDefaultField(chatCompletionRequest);
         LlmApiResponse llmApiResponse = llmCompletions(chatCompletionRequest);
         if (llmApiResponse.getCode() != 200) {
             logger.error("SparkAdapter stream  api code:{}  error:{} ", llmApiResponse.getCode(), llmApiResponse.getMsg());

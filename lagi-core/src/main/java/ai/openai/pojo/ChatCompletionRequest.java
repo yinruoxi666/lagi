@@ -83,6 +83,12 @@ public class ChatCompletionRequest {
     /** Correlates opt-in multimodal trace entries; never part of the public API. */
     @JsonIgnore
     private transient String traceId;
+    /** Guards against re-applying model alias mapping more than once per dispatch. */
+    @JsonIgnore
+    private transient boolean modelAliasResolved;
+    /** Stores the pre-alias model name when an alias mapping rewrote {@link #model}. */
+    @JsonIgnore
+    private transient String originalModel;
     @JsonAlias({"chat_template_kwargs"})
     private Map<String, Object> chat_template_kwargs;
 

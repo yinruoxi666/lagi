@@ -45,7 +45,10 @@ public class GeminiAdapter extends ModelService implements ILlmAdapter {
     private LlmApiResponse getLlmApiResponse(ChatCompletionRequest chatCompletionRequest) {
         String reqApiKey = getApiKey(chatCompletionRequest);
         setDefaultField(chatCompletionRequest);
-        String url = COMPLETIONS_URL.replace("{model}", getModel());
+        String targetModel = chatCompletionRequest.getModel() != null
+                ? chatCompletionRequest.getModel()
+                : resolveModelAlias(getModel());
+        String url = COMPLETIONS_URL.replace("{model}", targetModel);
         Map<String, String> params = new HashMap<>();
         params.put("key", reqApiKey);
         HttpUrl.Builder urlBuilder = HttpUrl.parse(url).newBuilder();
@@ -62,7 +65,10 @@ public class GeminiAdapter extends ModelService implements ILlmAdapter {
         String reqApiKey = getApiKey(chatCompletionRequest);
         setDefaultField(chatCompletionRequest);
         String apiKey = reqApiKey;
-        String url = STEAM_COMPLETIONS_URL.replace("{model}", getModel()) + "?key=" + apiKey + "&alt=sse";
+        String targetModel = chatCompletionRequest.getModel() != null
+                ? chatCompletionRequest.getModel()
+                : resolveModelAlias(getModel());
+        String url = STEAM_COMPLETIONS_URL.replace("{model}", targetModel) + "?key=" + apiKey + "&alt=sse";
         return OpenAiApiUtil.streamCompletions(apiKey, url, 30, chatCompletionRequest,
                 GeminiConvert::convertStringResponse,
                 GeminiConvert::convertByResponse);

@@ -5,11 +5,15 @@ import ai.common.utils.LRUCache;
 import ai.llm.pojo.EnhanceChatCompletionRequest;
 import ai.llm.responses.ResponseProtocolConstants;
 import ai.openai.pojo.ChatCompletionRequest;
+import cn.hutool.core.bean.BeanUtil;
 import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Getter;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -101,10 +105,109 @@ public class ModelService implements ModelVerify {
         return null;
     }
 
-    protected void setDefaultField(ChatCompletionRequest request) {
-        if (request.getModel() == null) {
-            request.setModel(getModel());
+    public static Map<String, String> parseAliasMap(String aliasConfig) {
+        Map<String, String> mapping = new LinkedHashMap<>();
+        if (aliasConfig == null || aliasConfig.trim().isEmpty()) {
+            return mapping;
         }
+        for (String pair : aliasConfig.split(",")) {
+            if (pair == null) {
+                continue;
+            }
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2) {
+                String source = parts[0].trim();
+                String target = parts[1].trim();
+                if (!source.isEmpty() && !target.isEmpty()) {
+                    mapping.putIfAbsent(source, target);
+                }
+            }
+        }
+        return mapping;
+    }
+
+    public static String mergeAlias(String baseAlias, String overrideAlias) {
+        Map<String, String> merged = new LinkedHashMap<>(parseAliasMap(baseAlias));
+        merged.putAll(parseAliasMap(overrideAlias));
+        if (merged.isEmpty()) {
+            return null;
+        }
+        StringBuilder builder = new StringBuilder();
+        for (Map.Entry<String, String> entry : merged.entrySet()) {
+            if (builder.length() > 0) {
+                builder.append(',');
+            }
+            builder.append(entry.getKey()).append('=').append(entry.getValue());
+        }
+        return builder.toString();
+    }
+
+    public Map<String, String> getAliasMap() {
+        return parseAliasMap(this.alias);
+    }
+
+    public String resolveModelAlias(String requestedModel) {
+        String effectiveModel = requestedModel != null ? requestedModel : getModel();
+        if (effectiveModel == null) {
+            return null;
+        }
+        String trimmed = effectiveModel.trim();
+        if (trimmed.isEmpty() || alias == null || alias.trim().isEmpty()) {
+            return effectiveModel;
+        }
+        String mapped = parseAliasMap(alias).get(trimmed);
+        return mapped != null ? mapped : effectiveModel;
+    }
+
+    public static ChatCompletionRequest copyRequest(ChatCompletionRequest source) {
+        if (source == null) {
+            return null;
+        }
+        ChatCompletionRequest target;
+        try {
+            target = source.getClass().getDeclaredConstructor().newInstance();
+        } catch (Exception e) {
+            target = new ChatCompletionRequest();
+        }
+        BeanUtil.copyProperties(source, target);
+        if (source.getStream_options() != null) {
+            target.setStream_options(new HashMap<>(source.getStream_options()));
+        }
+        target.setEnableHook(source.getEnableHook());
+        target.setEnableAfter(source.getEnableAfter());
+        target.setPreserveInputMessages(source.getPreserveInputMessages());
+        target.setLocalCompletionResult(source.getLocalCompletionResult());
+        target.setEnabledHooks(source.getEnabledHooks());
+        target.setApiKey(source.getApiKey());
+        target.setUserApiKey(source.getUserApiKey());
+        source.copyAccountAttributionTo(target);
+        target.setKeyPoolSessionId(source.getKeyPoolSessionId());
+        target.setSelectedBackendApiKey(source.getSelectedBackendApiKey());
+        target.setUseCallerProvidedApiKey(source.getUseCallerProvidedApiKey());
+        target.setTraceId(source.getTraceId());
+        target.setModelAliasResolved(source.isModelAliasResolved());
+        target.setOriginalModel(source.getOriginalModel());
+        return target;
+    }
+
+    public void applyModelAlias(ChatCompletionRequest request) {
+        if (request == null || request.isModelAliasResolved()) {
+            return;
+        }
+        String requestedModel = request.getModel();
+        String baseModel = requestedModel != null ? requestedModel : getModel();
+        String resolvedModel = resolveModelAlias(baseModel);
+        if (resolvedModel != null) {
+            if (baseModel != null && !resolvedModel.equals(baseModel)) {
+                request.setOriginalModel(baseModel);
+            }
+            request.setModel(resolvedModel);
+        }
+        request.setModelAliasResolved(true);
+    }
+
+    protected void setDefaultField(ChatCompletionRequest request) {
+        applyModelAlias(request);
         if (request instanceof EnhanceChatCompletionRequest) {
             ((EnhanceChatCompletionRequest) request).setIp(null);
             ((EnhanceChatCompletionRequest) request).setBrowserIp(null);

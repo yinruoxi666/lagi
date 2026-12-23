@@ -1,5 +1,6 @@
 package ai.config;
 
+import ai.common.ModelService;
 import ai.common.pojo.*;
 import ai.config.pojo.*;
 import ai.llm.adapter.impl.GPTAzureAdapter;
@@ -228,9 +229,10 @@ public class GlobalConfigurations extends AbstractConfiguration {
         Backend effectiveConfig = new Backend();
         BeanUtil.copyProperties(modelConfig, effectiveConfig, CopyOptions.create(null, true));
         BeanUtil.copyProperties(chatBackend, effectiveConfig, CopyOptions.create(null, true));
+        effectiveConfig.setAlias(ModelService.mergeAlias(modelConfig.getAlias(), chatBackend.getAlias()));
         // When backend uses drivers and has no top-level driver, merge matching driver's driver and api_address
         if (StrUtil.isBlank(effectiveConfig.getDriver()) && modelConfig.getDrivers() != null) {
-            Driver matchingDriver = findMatchingDriver(modelConfig, chatBackend.getModel());
+            Driver matchingDriver = findMatchingDriver(modelConfig, chatBackend.getModel(), chatBackend.getAlias());
             if (matchingDriver != null) {
                 if (StrUtil.isNotBlank(matchingDriver.getDriver())) {
                     effectiveConfig.setDriver(matchingDriver.getDriver());
@@ -238,6 +240,9 @@ public class GlobalConfigurations extends AbstractConfiguration {
                 if (StrUtil.isNotBlank(matchingDriver.getApiAddress())) {
                     effectiveConfig.setApiAddress(matchingDriver.getApiAddress());
                 }
+                effectiveConfig.setAlias(ModelService.mergeAlias(
+                        ModelService.mergeAlias(modelConfig.getAlias(), matchingDriver.getAlias()),
+                        chatBackend.getAlias()));
             }
         }
         effectiveConfig.setProtocol(ResponseProtocolUtil.normalize(effectiveConfig.getProtocol()));
@@ -251,7 +256,7 @@ public class GlobalConfigurations extends AbstractConfiguration {
                 .filter(Objects::nonNull)
                 .filter(model -> Boolean.TRUE.equals(model.getEnable()))
                 .filter(model -> StrUtil.equals(model.getName(), chatBackend.getBackend()))
-                .filter(model -> backendMatchesChatModel(model, chatBackend.getModel()))
+                .filter(model -> backendMatchesChatModel(model, chatBackend.getModel(), chatBackend.getAlias()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException(
                         "no model config matches backend " + chatBackend.getBackend() + " model " + chatBackend.getModel()));
@@ -259,13 +264,17 @@ public class GlobalConfigurations extends AbstractConfiguration {
 
     /**
      * Returns true if the backend supports the requested model via its top-level model list
-     * or via any driver's model list.
+     * or via any driver's model list (including configured alias mappings).
      */
-    private boolean backendMatchesChatModel(Backend backend, String requestedModel) {
+    private boolean backendMatchesChatModel(Backend backend, String requestedModel, String chatAlias) {
         if (StrUtil.isBlank(requestedModel)) {
             return false;
         }
-        if (containsModel(backend.getModel(), requestedModel)) {
+        String trimmedRequested = requestedModel.trim();
+        String mergedTopAlias = ModelService.mergeAlias(backend.getAlias(), chatAlias);
+        String topAliasTarget = ModelService.parseAliasMap(mergedTopAlias).get(trimmedRequested);
+        if (containsModel(backend.getModel(), trimmedRequested)
+                || (topAliasTarget != null && containsModel(backend.getModel(), topAliasTarget))) {
             return true;
         }
         if (backend.getDrivers() == null) {
@@ -273,21 +282,34 @@ public class GlobalConfigurations extends AbstractConfiguration {
         }
         return backend.getDrivers().stream()
                 .filter(Objects::nonNull)
-                .anyMatch(d -> containsModel(d.getModel(), requestedModel));
+                .anyMatch(d -> driverMatchesModel(backend.getAlias(), d, trimmedRequested, chatAlias));
     }
 
     /**
-     * Finds the first driver in the backend whose model list contains the requested model.
+     * Finds the first driver in the backend whose model list contains the requested model
+     * or its configured alias target.
      */
-    private Driver findMatchingDriver(Backend backend, String requestedModel) {
+    private Driver findMatchingDriver(Backend backend, String requestedModel, String chatAlias) {
         if (backend.getDrivers() == null || StrUtil.isBlank(requestedModel)) {
             return null;
         }
+        String trimmedRequested = requestedModel.trim();
         return backend.getDrivers().stream()
                 .filter(Objects::nonNull)
-                .filter(d -> containsModel(d.getModel(), requestedModel))
+                .filter(d -> driverMatchesModel(backend.getAlias(), d, trimmedRequested, chatAlias))
                 .findFirst()
                 .orElse(null);
+    }
+
+    private boolean driverMatchesModel(String backendAlias, Driver driver, String requestedModel, String chatAlias) {
+        if (containsModel(driver.getModel(), requestedModel)) {
+            return true;
+        }
+        String mergedAlias = ModelService.mergeAlias(
+                ModelService.mergeAlias(backendAlias, driver.getAlias()),
+                chatAlias);
+        String targetModel = ModelService.parseAliasMap(mergedAlias).get(requestedModel);
+        return targetModel != null && containsModel(driver.getModel(), targetModel);
     }
 
     private boolean containsModel(String modelList, String model) {
@@ -326,18 +348,20 @@ public class GlobalConfigurations extends AbstractConfiguration {
             Backend backend = Optional.ofNullable(models).orElse(Collections.emptyList()).stream()
                     .filter(model -> Boolean.TRUE.equals(model.getEnable()) && Boolean.TRUE.equals(backendMatch.getEnable()))
                     .filter(model -> backendMatch.getBackend().equals(model.getName()))
-                    .filter(model -> StrUtil.isBlank(backendMatch.getModel()) || backendMatchesChatModel(model, backendMatch.getModel()))
+                    .filter(model -> StrUtil.isBlank(backendMatch.getModel())
+                            || backendMatchesChatModel(model, backendMatch.getModel(), backendMatch.getAlias()))
                     .findFirst()
                     .map(model -> {
                         Backend copy = new Backend();
                         BeanUtil.copyProperties(model, copy, CopyOptions.create(null, true));
                         BeanUtil.copyProperties(backendMatch, copy, CopyOptions.create(null, true));
+                        copy.setAlias(ModelService.mergeAlias(model.getAlias(), backendMatch.getAlias()));
                         if (StrUtil.isNotBlank(backendMatch.getModel())) {
                             copy.setModel(backendMatch.getModel());
                         }
                         // When backend uses drivers and has no top-level driver, merge matching driver's driver and api_address
                         if (StrUtil.isBlank(copy.getDriver()) && model.getDrivers() != null) {
-                            Driver matchingDriver = findMatchingDriver(model, backendMatch.getModel());
+                            Driver matchingDriver = findMatchingDriver(model, backendMatch.getModel(), backendMatch.getAlias());
                             if (matchingDriver != null) {
                                 if (StrUtil.isNotBlank(matchingDriver.getDriver())) {
                                     copy.setDriver(matchingDriver.getDriver());
@@ -345,6 +369,9 @@ public class GlobalConfigurations extends AbstractConfiguration {
                                 if (StrUtil.isNotBlank(matchingDriver.getApiAddress())) {
                                     copy.setApiAddress(matchingDriver.getApiAddress());
                                 }
+                                copy.setAlias(ModelService.mergeAlias(
+                                        ModelService.mergeAlias(model.getAlias(), matchingDriver.getAlias()),
+                                        backendMatch.getAlias()));
                             }
                         }
                         copy.setProtocol(ResponseProtocolUtil.normalize(copy.getProtocol()));

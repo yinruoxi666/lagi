@@ -46,14 +46,25 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
         return getEndpoint() + "openai/deployments/" + getDeployment() + "/chat/completions?api-version=" + getApiVersion();
     }
 
+    private String resolveDeployment(ChatCompletionRequest request) {
+        if (request != null && request.getOriginalModel() != null && StrUtil.isNotBlank(request.getModel())) {
+            return request.getModel();
+        }
+        return getDeployment();
+    }
+
+    private String getApiAddress(ChatCompletionRequest request) {
+        return getEndpoint() + "openai/deployments/" + resolveDeployment(request) + "/chat/completions?api-version=" + getApiVersion();
+    }
+
     @Override
     public ChatCompletionResult completions(ChatCompletionRequest chatCompletionRequest) {
         String reqApiKey = getApiKey(chatCompletionRequest);
         setDefaultField(chatCompletionRequest);
         if (ResponseProtocolUtil.isResponseProtocol(this)) {
             ResponseSessionContext sessionContext = SESSION_MANAGER.prepare(chatCompletionRequest, this);
-            String json = toJson(ResponsesChatCompletionConverter.toRequest(chatCompletionRequest, sessionContext, getDeployment()));
-            LlmApiResponse response = OpenAiResponsesApiUtil.createResponse(reqApiKey, getResponsesApiAddress(), HTTP_TIMEOUT, json,
+            String json = toJson(ResponsesChatCompletionConverter.toRequest(chatCompletionRequest, sessionContext, resolveDeployment(chatCompletionRequest)));
+            LlmApiResponse response = OpenAiResponsesApiUtil.createResponse(reqApiKey, getResponsesApiAddress(chatCompletionRequest), HTTP_TIMEOUT, json,
                     GptAzureConvert::convertByResponse, responseHeaders(reqApiKey), null);
             if(response.getCode() != 200) {
                 logger.error("open ai azure responses api error {}", response.getMsg());
@@ -74,7 +85,7 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
 
         String json = toJson(chatCompletionRequest);
         Proxy proxy = new Proxy(Proxy.Type.SOCKS, GptAzureConvert.convertProxyUrl2InetSocketAddress());
-        LlmApiResponse completions = OpenAiApiUtil.completions(reqApiKey, getApiAddress(), HTTP_TIMEOUT, json,
+        LlmApiResponse completions = OpenAiApiUtil.completions(reqApiKey, getApiAddress(chatCompletionRequest), HTTP_TIMEOUT, json,
                 GptAzureConvert::convert2ChatCompletionResult, GptAzureConvert::convertByResponse,
                 headers,proxy);
         if(completions.getCode() != 200) {
@@ -91,8 +102,8 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
         if (ResponseProtocolUtil.isResponseProtocol(this)) {
             ResponseSessionContext sessionContext = SESSION_MANAGER.prepare(chatCompletionRequest, this);
             Proxy proxy = new Proxy(Proxy.Type.SOCKS, GptAzureConvert.convertProxyUrl2InetSocketAddress());
-            String json = toJson(ResponsesChatCompletionConverter.toRequest(chatCompletionRequest, sessionContext, getDeployment()));
-            LlmApiResponse response = OpenAiResponsesApiUtil.streamResponse(reqApiKey, getResponsesApiAddress(), HTTP_TIMEOUT, json,
+            String json = toJson(ResponsesChatCompletionConverter.toRequest(chatCompletionRequest, sessionContext, resolveDeployment(chatCompletionRequest)));
+            LlmApiResponse response = OpenAiResponsesApiUtil.streamResponse(reqApiKey, getResponsesApiAddress(chatCompletionRequest), HTTP_TIMEOUT, json,
                     GptAzureConvert::convertByResponse, responseHeaders(reqApiKey), proxy);
             Integer code = response.getCode();
             if(code != null && code != 200) {
@@ -115,7 +126,7 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
             chatCompletionRequest.setMax_completion_tokens(chatCompletionRequest.getMax_tokens());
             chatCompletionRequest.setMax_tokens(null);
         }
-        String apiUrl = getApiAddress();
+        String apiUrl = getApiAddress(chatCompletionRequest);
         String apiKey = reqApiKey;
         Map<String, String> headers = new HashMap<>();
         headers.put("api-key", apiKey);
@@ -134,11 +145,11 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
         return llmApiResponse.getStreamData();
     }
 
-    private String getResponsesApiAddress() {
+    private String getResponsesApiAddress(ChatCompletionRequest request) {
         if (StrUtil.isBlank(getEndpoint())) {
             throw ResponseProtocolUtil.invalidRequest("endpoint is required for azure response protocol");
         }
-        if (StrUtil.isBlank(getDeployment())) {
+        if (StrUtil.isBlank(resolveDeployment(request))) {
             throw ResponseProtocolUtil.invalidRequest("deployment is required for azure response protocol");
         }
         String endpoint = getEndpoint().endsWith("/") ? getEndpoint() : getEndpoint() + "/";
@@ -188,7 +199,7 @@ public class GPTAzureAdapter extends ModelService implements ILlmAdapter {
     @Override
     protected void setDefaultField(ChatCompletionRequest request) {
         super.setDefaultField(request);
-        if(request.getModel().startsWith("gpt")) {
+        if(request.getModel() != null && request.getModel().startsWith("gpt")) {
             ResponsesChatCompletionConverter.fixupFunctionCallId(request);
         }
     }

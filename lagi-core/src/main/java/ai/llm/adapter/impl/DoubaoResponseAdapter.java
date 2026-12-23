@@ -25,8 +25,7 @@ public class DoubaoResponseAdapter extends ModelService {
     private static final Logger log = LoggerFactory.getLogger(DoubaoAdapter.class);
 
     private String getModelEndpoint(String model) {
-        Map<String, String> collect = Arrays.stream(alias.split(",")).collect(Collectors.toMap(a -> a.split("=")[0], a -> a.split("=")[1]));
-        return collect.get(model);
+        return resolveModelAlias(model);
     }
 
     public ResponseObject response(String text) {

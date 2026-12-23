@@ -176,26 +176,35 @@ public class ProxyLlmAdapter extends ModelService implements ILlmAdapter {
         return request.getApiKey();
     }
 
+    private ChatCompletionRequest prepareDelegateRequest(ChatCompletionRequest request, String selectedKey) {
+        ChatCompletionRequest upstreamRequest = ModelService.copyRequest(request);
+        if (selectedKey != null) {
+            upstreamRequest.setSelectedBackendApiKey(selectedKey);
+        }
+        if (llmAdapter instanceof ModelService) {
+            ((ModelService) llmAdapter).applyModelAlias(upstreamRequest);
+        }
+        return upstreamRequest;
+    }
+
     private ChatCompletionResult delegateCompletions(ChatCompletionRequest request) {
-        ModelService inner = (ModelService) llmAdapter;
-        if (Boolean.TRUE.equals(request.getUseCallerProvidedApiKey())) {
-            return llmAdapter.completions(request);
+        ModelService inner = llmAdapter instanceof ModelService ? (ModelService) llmAdapter : null;
+        if (inner == null || Boolean.TRUE.equals(request.getUseCallerProvidedApiKey())) {
+            return llmAdapter.completions(prepareDelegateRequest(request, null));
         }
         List<String> keys = inner.getApiKeys();
         RRException lastError = new RRException("No available API key in the key pool");
         if (keys == null || keys.isEmpty()) {
-            return llmAdapter.completions(request);
+            return llmAdapter.completions(prepareDelegateRequest(request, null));
         } else if (RouteGlobal.POLLING.equals(inner.getKeyRoute())) {
             String selectedKey = inner.selectNextKey(request);
             log.info("Key pool polling selected: {}...{}", selectedKey.substring(0, Math.min(8, selectedKey.length())), selectedKey.substring(Math.max(0, selectedKey.length() - 4)));
-            request.setSelectedBackendApiKey(selectedKey);
-            return llmAdapter.completions(request);
+            return llmAdapter.completions(prepareDelegateRequest(request, selectedKey));
         } else if (RouteGlobal.FAILOVER.equals(inner.getKeyRoute())) {
             for (int i = 0; i < keys.size(); i++) {
-                request.setSelectedBackendApiKey(keys.get(i));
                 log.info("Key pool failover trying key ({}/{})", i + 1, keys.size());
                 try {
-                    return llmAdapter.completions(request);
+                    return llmAdapter.completions(prepareDelegateRequest(request, keys.get(i)));
                 } catch (RRException e) {
                     lastError = e;
                     log.warn("API key [{}] failed, trying next ({}/{})", i, i + 1, keys.size());
@@ -206,25 +215,23 @@ public class ProxyLlmAdapter extends ModelService implements ILlmAdapter {
     }
 
     private Observable<ChatCompletionResult> delegateStreamCompletions(ChatCompletionRequest request) {
-        ModelService inner = (ModelService) llmAdapter;
-        if (Boolean.TRUE.equals(request.getUseCallerProvidedApiKey())) {
-            return llmAdapter.streamCompletions(request);
+        ModelService inner = llmAdapter instanceof ModelService ? (ModelService) llmAdapter : null;
+        if (inner == null || Boolean.TRUE.equals(request.getUseCallerProvidedApiKey())) {
+            return llmAdapter.streamCompletions(prepareDelegateRequest(request, null));
         }
         List<String> keys = inner.getApiKeys();
         RRException lastError = new RRException("No available API key in the key pool");
         if (keys == null || keys.isEmpty()) {
-            return llmAdapter.streamCompletions(request);
+            return llmAdapter.streamCompletions(prepareDelegateRequest(request, null));
         } else if (RouteGlobal.POLLING.equals(inner.getKeyRoute())) {
             String selectedKey = inner.selectNextKey(request);
             log.info("Key pool polling selected: {}...{}", selectedKey.substring(0, Math.min(8, selectedKey.length())), selectedKey.substring(Math.max(0, selectedKey.length() - 4)));
-            request.setSelectedBackendApiKey(selectedKey);
-            return llmAdapter.streamCompletions(request);
+            return llmAdapter.streamCompletions(prepareDelegateRequest(request, selectedKey));
         } else if (RouteGlobal.FAILOVER.equals(inner.getKeyRoute())) {
             for (int i = 0; i < keys.size(); i++) {
-                request.setSelectedBackendApiKey(keys.get(i));
                 log.info("Key pool failover trying key ({}/{})", i + 1, keys.size());
                 try {
-                    return llmAdapter.streamCompletions(request);
+                    return llmAdapter.streamCompletions(prepareDelegateRequest(request, keys.get(i)));
                 } catch (RRException e) {
                     lastError = e;
                     log.warn("Stream API key [{}] failed, trying next ({}/{})", i, i + 1, keys.size());

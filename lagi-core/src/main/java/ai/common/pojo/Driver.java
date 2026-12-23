@@ -24,4 +24,5 @@ public class Driver {
     private String securityKey;
     private String endpoint;
     private String apiAddress;
+    private String alias;
 }

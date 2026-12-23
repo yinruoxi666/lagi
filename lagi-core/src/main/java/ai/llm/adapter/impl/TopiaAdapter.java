@@ -47,6 +47,7 @@ public class TopiaAdapter extends ModelService implements ILlmAdapter {
 
     @Override
     public ChatCompletionResult completions(ChatCompletionRequest chatCompletionRequest) {
+        applyModelAlias(chatCompletionRequest);
 
         Map<String, String> headers = new HashMap<>();
         headers.put("Content-Type", "application/json");
@@ -64,6 +65,7 @@ public class TopiaAdapter extends ModelService implements ILlmAdapter {
 
     @Override
     public Observable<ChatCompletionResult> streamCompletions(ChatCompletionRequest chatCompletionRequest) {
+        applyModelAlias(chatCompletionRequest);
         Map<String, String> headers = new HashMap<>();
         headers.put("Content-Type", "application/json");
         headers.put("Authorization", "Bearer " + "eyJhbGciOiJIUzUxMiJ9.eyJhdXRoX3R5cGUiOiIyIiwidXNlcl9pZCI6NjU3MzIsInVzZXJfa2V5IjoiNGFlMzM1MjM0OGU5NDI1NTk0OTVhM2RhNzY2MTBmYzgiLCJ1c2VybmFtZSI6IjEzNTIwMzYxNDgzIn0.p6S-TrFQh6KPudjVcvT3QUO-OxZ_RPErSqxKOjxyHTyY4ZnJMtqUWuJsAWfyKsxJmne8Dcr8m9gALMT-APUu-w");

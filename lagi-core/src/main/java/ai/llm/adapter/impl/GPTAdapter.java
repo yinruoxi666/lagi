@@ -135,7 +135,7 @@ public class GPTAdapter extends ModelService implements ILlmAdapter {
     @Override
     protected void setDefaultField(ChatCompletionRequest request) {
         super.setDefaultField(request);
-        if(request.getModel().startsWith("gpt")) {
+        if(request.getModel() != null && request.getModel().startsWith("gpt")) {
             ResponsesChatCompletionConverter.fixupFunctionCallId(request);
         }
     }

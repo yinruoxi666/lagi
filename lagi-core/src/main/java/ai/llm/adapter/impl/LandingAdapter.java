@@ -46,6 +46,7 @@ public class LandingAdapter extends OpenAIStandardAdapter {
                 || request.getModel().indexOf('/') < 0) {
             return null;
         }
+        applyModelAlias(request);
         normalizeModelNameIfSlashSeparated(request);
         ILlmAdapter target = LlmManager.getInstance().getAdapter(request.getModel());
         if (target == null || isLandingAdapter(target)) {
@@ -55,6 +56,9 @@ public class LandingAdapter extends OpenAIStandardAdapter {
 
         // A first-hop key must not override the target provider's configured key.
         request.setSelectedBackendApiKey(null);
+        // Allow the downstream provider adapter to apply its own configured alias.
+        request.setModelAliasResolved(false);
+        request.setOriginalModel(null);
         return target;
     }
 

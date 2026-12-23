@@ -19,6 +19,7 @@ import ai.manager.LlmManager;
 import cn.hutool.core.util.StrUtil;
 
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -62,14 +63,14 @@ public final class BringYourOwnKeyRouter {
             if (!(adapter instanceof ModelService) || !isConfiguredLandingAdapter(adapter, cloudBackend)) {
                 continue;
             }
-            String cloudModel = ((ModelService) adapter).getModel();
-            if (StrUtil.isBlank(cloudModel)) {
-                continue;
-            }
-            int slash = cloudModel.indexOf('/');
-            if (slash > 0 && slash < cloudModel.length() - 1
-                    && model.equals(cloudModel.substring(slash + 1))) {
-                return cloudModel;
+            Set<String> candidates = new LinkedHashSet<String>();
+            addModelsAndAliases(candidates, (ModelService) adapter);
+            for (String cloudModel : candidates) {
+                int slash = cloudModel.indexOf('/');
+                if (slash > 0 && slash < cloudModel.length() - 1
+                        && model.equals(cloudModel.substring(slash + 1))) {
+                    return cloudModel;
+                }
             }
         }
         return null;
@@ -133,7 +134,7 @@ public final class BringYourOwnKeyRouter {
             if (!(adapter instanceof ModelService) || !isConfiguredLandingAdapter(adapter, cloudBackend)) {
                 continue;
             }
-            addModels(models, ((ModelService) adapter).getModel());
+            addModelsAndAliases(models, (ModelService) adapter);
         }
         return models;
     }
@@ -143,7 +144,7 @@ public final class BringYourOwnKeyRouter {
         Set<String> models = new LinkedHashSet<String>();
         for (ILlmAdapter adapter : LlmManager.getInstance().getAllAdapters()) {
             if (adapter instanceof ModelService && isDirectProviderAdapter(adapter)) {
-                addModels(models, ((ModelService) adapter).getModel());
+                addModelsAndAliases(models, (ModelService) adapter);
             }
         }
         return models;
@@ -154,7 +155,7 @@ public final class BringYourOwnKeyRouter {
         Set<String> models = new LinkedHashSet<String>();
         for (ILlmAdapter adapter : LlmManager.getInstance().getAllAdapters()) {
             if (adapter instanceof ModelService && Boolean.TRUE.equals(((ModelService) adapter).getEnable())) {
-                addModels(models, ((ModelService) adapter).getModel());
+                addModelsAndAliases(models, (ModelService) adapter);
             }
         }
         return models;
@@ -244,6 +245,20 @@ public final class BringYourOwnKeyRouter {
         }
         return adapter instanceof ModelService
                 && cloudBackend.trim().equals(((ModelService) adapter).getBackend());
+    }
+
+    private static void addModelsAndAliases(Set<String> target, ModelService adapter) {
+        if (adapter == null) {
+            return;
+        }
+        Set<String> configured = new LinkedHashSet<String>();
+        addModels(configured, adapter.getModel());
+        target.addAll(configured);
+        for (Map.Entry<String, String> entry : adapter.getAliasMap().entrySet()) {
+            if (configured.contains(entry.getValue())) {
+                target.add(entry.getKey());
+            }
+        }
     }
 
     private static void addModels(Set<String> target, String configuredModels) {

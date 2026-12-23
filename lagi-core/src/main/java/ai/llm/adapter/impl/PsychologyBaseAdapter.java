@@ -65,6 +65,7 @@ public class PsychologyBaseAdapter extends ModelService implements ILlmAdapter {
 
     @Override
     public Observable<ChatCompletionResult> streamCompletions(ChatCompletionRequest chatCompletionRequest) {
+        setDefaultModel(chatCompletionRequest);
         chatCompletionRequest.setCategory(null);
         limitChatMessages(chatCompletionRequest);
         String userId = chatCompletionRequest.getSessionId();
@@ -97,9 +98,7 @@ public class PsychologyBaseAdapter extends ModelService implements ILlmAdapter {
     }
 
     private void setDefaultModel(ChatCompletionRequest request) {
-        if (request.getModel() == null) {
-            request.setModel(getModel());
-        }
+        applyModelAlias(request);
     }
 
     // 在json中添加userId字段后返回sting格式

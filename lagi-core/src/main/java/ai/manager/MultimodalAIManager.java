@@ -46,7 +46,13 @@ public class MultimodalAIManager {
         List<ModelService> modelServices = convertModels2Services(models);
         modelServices.forEach(modelService -> {
             String modelListStr = modelService.getModel();
-            List<String> modelNameList = Arrays.stream(modelListStr.split(",")).map(String::trim).collect(Collectors.toList());
+            if (StrUtil.isBlank(modelListStr)) {
+                return;
+            }
+            List<String> modelNameList = Arrays.stream(modelListStr.split(","))
+                    .map(String::trim)
+                    .filter(StrUtil::isNotBlank)
+                    .collect(Collectors.toList());
             if(modelService instanceof ILlmAdapter) {
                 registerChatModels(modelNameList, LlmManager.getInstance(), (ILlmAdapter) modelService, modelFunctions.getChat().getBackends());
                 register(modelNameList, LlmInstructionManager.getInstance(), (ILlmAdapter) modelService, modelFunctions.getDoc2instruct());
@@ -89,6 +95,9 @@ public class MultimodalAIManager {
                 register(modelNameList, TranslateManager.getInstance(), (TranslateAdapter) modelService, modelFunctions.getTranslate());
             }
         });
+        LlmManager.getInstance().registerConfiguredAliases();
+        LlmInstructionManager.getInstance().registerConfiguredAliases();
+        Html2ContentManager.getInstance().registerConfiguredAliases();
     }
 
     @SuppressWarnings("unchecked")
@@ -98,12 +107,13 @@ public class MultimodalAIManager {
                 return;
             }
             ModelService original = (ModelService) adapter;
+            Set<String> registeredModels = new HashSet<>();
             for (String modelName : modelNames) {
                 Backend functionConfig = functions.stream()
                         .filter(Objects::nonNull)
                         .filter(func -> Boolean.TRUE.equals(func.getEnable()))
                         .filter(func -> StrUtil.equals(func.getBackend(), original.getBackend()))
-                        .filter(func -> StrUtil.isBlank(func.getModel()) || StrUtil.equals(func.getModel(), modelName))
+                        .filter(func -> StrUtil.isBlank(func.getModel()) || StrUtil.equals(func.getModel().trim(), modelName))
                         .findFirst()
                         .orElse(null);
                 if (functionConfig == null) {
@@ -115,27 +125,59 @@ public class MultimodalAIManager {
                 }
                 cloned.setModel(modelName);
                 BeanUtil.copyProperties(functionConfig, cloned, CopyOptions.create(null, true));
+                cloned.setAlias(ModelService.mergeAlias(original.getAlias(), functionConfig.getAlias()));
                 cloned.setModel(modelName);
                 cloned.setProtocol(ResponseProtocolUtil.normalize(cloned.getProtocol()));
                 aiManager.register(modelName, (T) cloned);
+                registeredModels.add(modelName);
+            }
+            Set<String> modelNameSet = new HashSet<>(modelNames);
+            for (Backend functionConfig : functions) {
+                if (functionConfig == null
+                        || !Boolean.TRUE.equals(functionConfig.getEnable())
+                        || !StrUtil.equals(functionConfig.getBackend(), original.getBackend())
+                        || StrUtil.isBlank(functionConfig.getModel())) {
+                    continue;
+                }
+                String requestedModel = functionConfig.getModel().trim();
+                if (registeredModels.contains(requestedModel) || modelNameSet.contains(requestedModel)) {
+                    continue;
+                }
+                String mergedAlias = ModelService.mergeAlias(original.getAlias(), functionConfig.getAlias());
+                String targetModel = ModelService.parseAliasMap(mergedAlias).get(requestedModel);
+                if (targetModel == null || !modelNameSet.contains(targetModel)) {
+                    continue;
+                }
+                ModelService cloned = cloneModelService(original);
+                if (cloned == null) {
+                    continue;
+                }
+                BeanUtil.copyProperties(functionConfig, cloned, CopyOptions.create(null, true));
+                cloned.setAlias(mergedAlias);
+                cloned.setModel(requestedModel);
+                cloned.setProtocol(ResponseProtocolUtil.normalize(cloned.getProtocol()));
+                aiManager.register(requestedModel, (T) cloned);
+                registeredModels.add(requestedModel);
             }
         } catch (Exception e) {
             log.error("MultimodalAIManager register chat model error", e);
         }
     }
 
+    @SuppressWarnings("unchecked")
     private static  <T> void register(List<String> modelNames, AIManager<T> aiManager, T adapter, List<Backend> functions) {
         try {
             if (functions == null) {
                 return;
             }
             ModelService original = (ModelService) adapter;
+            Set<String> registeredModels = new HashSet<>();
             for (String modelName : modelNames) {
                 Backend functionConfig = functions.stream()
                         .filter(Objects::nonNull)
                         .filter(func -> Boolean.TRUE.equals(func.getEnable()))
                         .filter(func -> StrUtil.equals(func.getBackend(), original.getBackend()))
-                        .filter(func -> StrUtil.isBlank(func.getModel()) || StrUtil.equals(func.getModel(), modelName))
+                        .filter(func -> StrUtil.isBlank(func.getModel()) || StrUtil.equals(func.getModel().trim(), modelName))
                         .findFirst()
                         .orElse(null);
                 if (functionConfig == null) {
@@ -146,11 +188,43 @@ public class MultimodalAIManager {
                     continue;
                 }
                 BeanUtil.copyProperties(functionConfig, cloned, CopyOptions.create(null, true));
+                cloned.setAlias(ModelService.mergeAlias(original.getAlias(), functionConfig.getAlias()));
                 cloned.setModel(modelName);
                 if (cloned.getPriority() == null) {
                     cloned.setPriority(0);
                 }
                 aiManager.register(modelName, (T) cloned);
+                registeredModels.add(modelName);
+            }
+            Set<String> modelNameSet = new HashSet<>(modelNames);
+            for (Backend functionConfig : functions) {
+                if (functionConfig == null
+                        || !Boolean.TRUE.equals(functionConfig.getEnable())
+                        || !StrUtil.equals(functionConfig.getBackend(), original.getBackend())
+                        || StrUtil.isBlank(functionConfig.getModel())) {
+                    continue;
+                }
+                String requestedModel = functionConfig.getModel().trim();
+                if (registeredModels.contains(requestedModel) || modelNameSet.contains(requestedModel)) {
+                    continue;
+                }
+                String mergedAlias = ModelService.mergeAlias(original.getAlias(), functionConfig.getAlias());
+                String targetModel = ModelService.parseAliasMap(mergedAlias).get(requestedModel);
+                if (targetModel == null || !modelNameSet.contains(targetModel)) {
+                    continue;
+                }
+                ModelService cloned = cloneModelService(original);
+                if (cloned == null) {
+                    continue;
+                }
+                BeanUtil.copyProperties(functionConfig, cloned, CopyOptions.create(null, true));
+                cloned.setAlias(mergedAlias);
+                cloned.setModel(requestedModel);
+                if (cloned.getPriority() == null) {
+                    cloned.setPriority(0);
+                }
+                aiManager.register(requestedModel, (T) cloned);
+                registeredModels.add(requestedModel);
             }
 
         } catch (Exception e) {
@@ -208,7 +282,7 @@ public class MultimodalAIManager {
                     if (model.getModel() != null && model.getDriver() != null) {
                         if (doesImplementInterface(model.getDriver(), "ai.wrapper.IWrapper")) {
                             IWrapper wrapper = createWrapper(model.getDriver());
-                            model.setDrivers(wrapper.getDrivers(model.getModel()));
+                            model.setDrivers(wrapper.getDrivers(model.getModel(), model.getAlias()));
                         } else {
                             Driver driver = Driver.builder().model(model.getModel()).driver(model.getDriver()).oss(model.getOss()).build();
                             model.setDrivers(Lists.newArrayList(driver));
@@ -225,6 +299,7 @@ public class MultimodalAIManager {
                             BeanUtil.copyProperties(model, driver, copyOption);
                             copyOption = CopyOptions.create(null, true);
                             BeanUtil.copyProperties(d, driver, copyOption);
+                            driver.setAlias(ModelService.mergeAlias(model.getAlias(), d.getAlias()));
                             driver.setEnable(false);
                             return driver;
                         }).collect(Collectors.toList());
