@@ -390,7 +390,7 @@
 </div>
 <!-- 登录注册弹框结束 -->
 
-<script src="libs/jquery-3.1.1.min.js"></script>
+<script src="libs/jquery-3.7.1.min.js"></script>
 <script src="libs/fingerprint2.min.js"></script>
 <script src="libs/marked.min.js"></script>
 <script src="libs/echart.min.js"></script>
