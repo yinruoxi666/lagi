@@ -3,6 +3,8 @@ package ai.llm.adapter.impl;
 import ai.openai.pojo.ChatCompletionRequest;
 import ai.openai.pojo.ChatCompletionResult;
 import ai.openai.pojo.ChatMessage;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +22,53 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenAIStandardAdapterTest {
+
+    @Test
+    void localQwenDefaultsToMinimalAfterAliasResolution() {
+        OpenAIStandardAdapter adapter = new OpenAIStandardAdapter();
+        adapter.setAlias("qwen4-35b-a3b-local=local/Qwen4-35B-A3B");
+        ChatCompletionRequest request = streamRequest();
+        request.setModel("qwen4-35b-a3b-local");
+        request.setChat_template_kwargs(Collections.singletonMap("keep", true));
+
+        JsonObject body = new JsonParser().parse(adapter.buildRequestJson(request)).getAsJsonObject();
+        assertEquals("local/Qwen4-35B-A3B", body.get("model").getAsString());
+        assertFalse(body.has("enable_thinking"));
+        JsonObject options = body.getAsJsonObject("chat_template_kwargs");
+        assertTrue(options.get("keep").getAsBoolean());
+        assertEquals("minimal", options.get("reasoning_effort").getAsString());
+        assertEquals("qwen4-35b-a3b-local", request.getModel());
+        assertFalse(request.getChat_template_kwargs().containsKey("reasoning_effort"));
+    }
+
+    @Test
+    void localQwenRespectsExplicitThinkingOptions() {
+        OpenAIStandardAdapter adapter = new OpenAIStandardAdapter();
+        ChatCompletionRequest request = streamRequest();
+        request.setStream(false);
+        request.setModel("local/Qwen4-35B-A3B");
+        JsonParser parser = new JsonParser();
+        assertEquals("minimal", parser.parse(adapter.buildRequestJson(request)).getAsJsonObject()
+                .getAsJsonObject("chat_template_kwargs").get("reasoning_effort").getAsString());
+        request.setChat_template_kwargs(Collections.singletonMap("reasoning_effort", "low"));
+        assertEquals("low", parser.parse(adapter.buildRequestJson(request)).getAsJsonObject()
+                .getAsJsonObject("chat_template_kwargs").get("reasoning_effort").getAsString());
+        request.setChat_template_kwargs(Collections.singletonMap("enable_thinking", false));
+        JsonObject options = parser.parse(adapter.buildRequestJson(request)).getAsJsonObject()
+                .getAsJsonObject("chat_template_kwargs");
+        assertFalse(options.get("enable_thinking").getAsBoolean());
+        assertFalse(options.has("reasoning_effort"));
+    }
+
+    @Test
+    void existingQwenKeepsThinkingDisabled() {
+        OpenAIStandardAdapter adapter = new OpenAIStandardAdapter();
+        ChatCompletionRequest request = streamRequest();
+        request.setModel("qwen4-35b-a3b");
+        JsonObject body = new JsonParser().parse(adapter.buildRequestJson(request)).getAsJsonObject();
+        assertFalse(body.get("enable_thinking").getAsBoolean());
+        assertFalse(body.has("chat_template_kwargs"));
+    }
 
     @Test
     void retriesOnceWhenFirstStreamContainsOnlyEmptyDeltas() throws Exception {

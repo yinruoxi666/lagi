@@ -203,6 +203,19 @@ public class OpenAIStandardAdapter extends ModelService implements ILlmAdapter {
             return json;
         }
         String lowerModelName = model.toLowerCase(Locale.ROOT);
+        if (lowerModelName.equals("local/qwen4-35b-a3b")) {
+            Map<String, Object> kwargs = effectiveRequest.getChat_template_kwargs();
+            if (kwargs != null && (kwargs.get("reasoning_effort") != null
+                    || Boolean.FALSE.equals(kwargs.get("enable_thinking")))) {
+                return json;
+            }
+            JsonObject payload = new JsonParser().parse(json).getAsJsonObject();
+            JsonObject options = payload.has("chat_template_kwargs")
+                    ? payload.getAsJsonObject("chat_template_kwargs") : new JsonObject();
+            options.addProperty("reasoning_effort", "minimal");
+            payload.add("chat_template_kwargs", options);
+            return payload.toString();
+        }
         if (lowerModelName.contains("qwen3.5") || lowerModelName.contains("qwen3.6")
                 || lowerModelName.contains("qwen3.7") || lowerModelName.contains("deepseek-v4")
                 || lowerModelName.equals("qwen4-35b-a3b")) {

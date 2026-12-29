@@ -333,6 +333,38 @@ class ModelAliasSupportTest {
     }
 
     @Test
+    void localQwenIsExplicitOnlyAndForwardsMinimalThinking() throws Exception {
+        String alias = "qwen4-35b-a3b-local";
+        String model = "local/Qwen4-35B-A3B";
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse("{\"id\":\"local\",\"choices\":[{\"index\":0,"
+                    + "\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}"));
+            Backend provider = Backend.builder().name("qwen-local").enable(true).model(alias)
+                    .driver(OpenAIStandardAdapter.class.getName()).alias(alias + "=" + model)
+                    .apiAddress(server.url("/v1/chat/completions").toString()).apiKey("test-key").build();
+            Backend backend = Backend.builder().backend("qwen-local").model(alias)
+                    .enable(true).stream(true).priority(0).build();
+            ModelFunction chat = new ModelFunction(false, null, null, null, null, false, false, false, false, null);
+            chat.setBackends(Collections.singletonList(backend));
+            ModelFunctions functions = new ModelFunctions(null, chat, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null, null, null, null, null, null, null);
+            MultimodalAIManager.register(Collections.singletonList(provider), functions);
+
+            ILlmAdapter adapter = LlmManager.getInstance().getAdapter(alias);
+            assertNotNull(adapter);
+            assertFalse(LlmManager.getInstance().getAdapters().contains(adapter));
+            assertFalse(BringYourOwnKeyRouter.configuredModels().contains(model));
+            adapter.completions(noHookRequest(alias));
+            RecordedRequest sent = server.takeRequest(3, TimeUnit.SECONDS);
+            assertNotNull(sent);
+            JsonObject body = new JsonParser().parse(sent.getBody().readUtf8()).getAsJsonObject();
+            assertEquals(model, body.get("model").getAsString());
+            assertEquals("minimal", body.getAsJsonObject("chat_template_kwargs").get("reasoning_effort").getAsString());
+        }
+    }
+
+    @Test
     void multimodalRegistrationSupportsAllAliasConfigPatternsEndToEnd() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
