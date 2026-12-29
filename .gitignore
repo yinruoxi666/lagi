@@ -61,3 +61,10 @@ __pycache__/
 /.codex-tmp/
 /docx_review/
 /outputs/
+
+# Local build/deploy helpers and environment-specific config
+/build.sh
+/deploy-war.sh
+/deploy-war-local.sh
+/tools/deploy-common.sh
+/docs/hikari-saas.properties
