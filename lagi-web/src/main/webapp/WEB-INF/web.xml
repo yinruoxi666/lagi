@@ -487,6 +487,15 @@
     </servlet-mapping>
 
     <servlet>
+        <servlet-name>translation</servlet-name>
+        <servlet-class>ai.servlet.api.TranslationApiServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>translation</servlet-name>
+        <url-pattern>/v1/translation</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
         <servlet-name>apiKey</servlet-name>
         <servlet-class>ai.servlet.ApiKeyServlet</servlet-class>
     </servlet>

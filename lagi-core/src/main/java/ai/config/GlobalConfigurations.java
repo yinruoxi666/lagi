@@ -42,6 +42,7 @@ public class GlobalConfigurations extends AbstractConfiguration {
     private StoreConfig stores;
     private ModelFunctions functions;
     private DecisionConfig decision;
+    private TranslationConfig translation;
     private AgentsConfig agents;
 
     private RoutersConfig routers;

@@ -13,6 +13,17 @@ decision:
   # One successful decision call is recorded locally as this many input tokens.
   token_per_call: 1
 
+# Translation gateway (POST /v1/translation). Provider credentials live here,
+# not in callers. Fill api_key/api_keys in the deployment configuration.
+translation:
+  enabled: false
+  endpoint: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+  model: qwen-mt-flash
+  api_key: ""
+  # api_keys:
+  #   - ""
+  timeout_ms: 10000
+
 models:
 
   # qwen (TongyiQianwen) is an advanced large-scale language model developed by Alibaba Cloud
