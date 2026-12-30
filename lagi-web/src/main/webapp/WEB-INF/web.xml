@@ -478,6 +478,15 @@
     </servlet-mapping>
 
     <servlet>
+        <servlet-name>decision</servlet-name>
+        <servlet-class>ai.servlet.api.DecisionApiServlet</servlet-class>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>decision</servlet-name>
+        <url-pattern>/v1/decision</url-pattern>
+    </servlet-mapping>
+
+    <servlet>
         <servlet-name>apiKey</servlet-name>
         <servlet-class>ai.servlet.ApiKeyServlet</servlet-class>
     </servlet>

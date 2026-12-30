@@ -41,6 +41,7 @@ public class GlobalConfigurations extends AbstractConfiguration {
     private List<Backend> models;
     private StoreConfig stores;
     private ModelFunctions functions;
+    private DecisionConfig decision;
     private AgentsConfig agents;
 
     private RoutersConfig routers;

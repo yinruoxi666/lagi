@@ -1,5 +1,18 @@
 system_title: LinkMind
 
+# Decision-model gateway (POST /v1/decision). Provider credentials live here,
+# not in callers. Fill api_key/api_keys in the deployment configuration.
+decision:
+  enabled: false
+  endpoint: https://llm-o2dmtl9qx5a7ssmk.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone
+  model: decision-model
+  api_key: ""
+  # api_keys:
+  #   - ""
+  timeout_ms: 1000
+  # One successful decision call is recorded locally as this many input tokens.
+  token_per_call: 1
+
 models:
 
   # qwen (TongyiQianwen) is an advanced large-scale language model developed by Alibaba Cloud
